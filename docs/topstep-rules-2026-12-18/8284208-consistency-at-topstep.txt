@@ -1,0 +1,63 @@
+ Consistency rules exist because big spike days don't build funded traders. Sustainable habits do. Here's how the Consistency rules work in the Trading Combine® and the Express Funded Account®.
+ Trading Combine — Consistency Target (55%)
+ Your single best day of profit must stay at or below 55% of your Profit Target. If it exceeds that, your Profit Target increases. You'll need to earn more to pass.
+​ Formula: Best Day Profit ÷ Total Profit = Best Day %
+​ Best Day Recommendations (stay below these to avoid a Profit Target increase):
+ Account Size 
+ | Profit Target 
+ | Best Day Recommendation 
+ | 
+ $50K
+ | $3,000
+ | Less than $1,650
+ | 
+ $100K
+ | $6,000
+ | Less than $3,300
+ | 
+ $150K
+ | $9,000
+ | Less than $4,950
+ | 
+ Example: $50K account: $1,600 best day ÷ $3,000 total profit = 53% ✅ — Consistency Target met.
+ 55% is a hard line. It is not rounded, and there is no buffer. You can pass in as few as 2 days, as long as no single day exceeds 55% of your total profit and your Profit Target is met.
+ ⚠️ Losses do not reset your best day. The Consistency Target applies regardless of your current account balance.
+ How does the Best Day lock in?
+Your best day updates throughout the session as your P&L moves. At 3:10 PM CT, that day's value locks into your trading history and cannot be changed. A future day becomes your new best day if it exceeds the previous one and locks at 3:10 PM CT on its own day.
+ What happens if I have a losing day?
+Losses don't reset your best day. If your best day is $1,800 but a losing day brings your total profit down to $1,000, your best day is still $1,800.
+ To find your new Profit Target: Best Day ÷ 0.55 = Total Profit Needed. 
+ Example: On a $50K account, a $1,800 best day ÷ 0.55 = a $3,273 Profit Target. You now need to reach $3,273 without letting any single day exceed $1,800. If your next day earns $2,200, your best day becomes $2,200 and your new Profit Target becomes $4,000.
+ Can I fix a Consistency increase by trading more on the same day?
+No. If your best day was set during the current trading session (before 3:10 PM CT), any additional profit you earn today adds directly to that best day total — which raises your adjusted Profit Target even further.
+​
+ To resolve a Consistency Target increase, the remaining profit must be earned on a separate trading day, after the market close of the session in which your best day was set.
+​
+ Example : You're in a $50K Trading Combine with a $3,000 Profit Target. Your best day is $2,200 (set today, session still open), so your adjusted Profit Target is $4,000. Trading more today to earn the remaining $1,800 will not work. Every dollar you earn today increases your best day total, which keeps raising the target. 
+ Can I keep trading after hitting my Best Day Recommendation?
+Yes, but exceeding it increases your Profit Target and makes the Trading Combine harder to pass.
+ What happened to the buffer?
+ There is no buffer. 55% is the hard limit. The old buffer was quiet padding on top of a 50% target. Now the number you see is the number that counts, so there's nothing hidden to account for.
+ 💡 Tip: On TopstepX™, you can set a Personal Daily Profit Target to lock in your gains before exceeding the Consistency Target. Go to Settings, then Risk Settings, set your dollar amount and action (Do Nothing, Liquidate, or Liquidate and Block), then save. Read more or watch the video .
+ Express Funded Account Consistency — Consistency Objective (40%)
+ The Consistency path in the Express Funded Account® (XFA) rewards Traders who build profit steadily, not in one big day. When you activate your XFA, you choose Standard or Consistency as your Payout path. The Consistency path gets you to Payout eligibility faster but adds a 40% threshold.
+ Formula: Largest Single-Day Net Profit ÷ Total Net Profit = Consistency %
+ Your Consistency % must be 40% or below to be Payout eligible. This is not rounded. Any result above 40% does not qualify.
+ To request a Payout, you must also have: 
+ A minimum of 3 trading days with at least 1 trade per day
+ Example: $3,600 largest day ÷ $9,500 total net profit = 37.9% ✅
+ If your Consistency % exceeds 40%, keep trading. As you earn more net profit, the percentage will naturally come down.
+ 👉 Your dashboard will shows your Consistency % at the end of each trading day which locks in at 4:00 PM CT. Your total net profit, largest single-day profit, and Payout eligibility status will all be visible. 
+​ Does Consistency reset after a Payout? 
+ Yes. After a Payout is requested, your consistency calculation resets to $0 and applies only to profits earned in the new window. All eligibility requirements must be met again.
+The new window starts on the trading day after your Payout was requested. Trades made on the same day as your Payout request do not count toward your next Consistency Objective, even if made after the request was submitted.
+ 👉 Consistency Examples 
+ You request a Payout on Monday. Your new window starts on Tuesday. Profits from Monday don't carry over.
+​
+ You earn $15,000 across 3 days and request a $5,000 Payout on day 3. Your balance drops to $10,000, but your consistency resets to $0. That $10,000 remaining does not count as profit in your new window. You need to earn new profits starting the next trading day.
+ Related Articles Topstep Program Overview 
+ Topstep Learning 
+ Express Funded Account™ Parameters 
+ Topstep Payout Policy 
+ Topstep Labs 
+ 
