@@ -92,10 +92,10 @@ PAYOUT_CAP_STANDARD = 2_000.0
 PAYOUT_CAP_CONSISTENCY = 3_000.0
 PAYOUT_CAP_DLL_MULTIPLIER = 2.0
 PAYOUT_METHOD_FEE = 0.0
-# 8284223-what-is-the-scaling-plan.txt: max contracts by balance at the start of the session; the
-# 50K table is an image that was NOT fetched. UNVERIFIED default from older public versions:
-# (balance from, max minis). Balance below the first row -> the first row's size.
-XFA_SCALING_50K = ((-math.inf, 2), (1_500.0, 3), (2_000.0, 5))
+# 8284223-what-is-the-scaling-plan.txt + its table image 8284223-scaling-plan-table.png (fetched 2026-12-18):
+# 50K: "Below $1,500" 2 lots; "$1,500 - $2,000" 3 lots; "Above $2,000" 5 lots. Max contracts by balance at the
+# start of the session. (balance from, max minis); exactly $2,000 stays at 3 ("Above $2,000" is strict).
+XFA_SCALING_50K = ((-math.inf, 2), (1_500.0, 3), (math.nextafter(2_000.0, math.inf), 5))
 
 # Spec defaults for the model horizon (not Topstep rules).
 XFA_PAYOUT_GOAL = 3
@@ -109,8 +109,8 @@ GATE_MIN_PASS = 0.70
 GATE_MAX_FUNDED_BREACH = 0.30
 
 ASSUMPTIONS = (
-    "XFA Scaling Plan table is UNVERIFIED (the 50K table is an image on the help page and was not "
-    "fetched): balance < $1,500 -> 2 minis; $1,500-$1,999.99 -> 3; >= $2,000 -> 5.",
+    "XFA Scaling Plan (Topstep table image, fetched 2026-12-18): balance below $1,500 -> 2 minis; "
+    "$1,500-$2,000 -> 3; above $2,000 -> 5. Exactly $1,500 is read as 3 and exactly $2,000 as 3.",
     "NAF reset price with the DLL is assumed to be $85 (the discounted monthly price); only the "
     "$85/$95 monthly price is shown for 50K.",
     "XFA MLL is assumed to trail end-of-day balance like the Combine (floor = min(max EOD - $2,000, "

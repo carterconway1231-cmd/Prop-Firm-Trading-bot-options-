@@ -72,6 +72,6 @@ Consistency payout path, 50% of balance up to the cap, 90/10, MLL to $0 after th
 
 Carter's gate (Prop-firm gate 2026-12-07, rule 5) is read as: P(pass on the FIRST attempt) > 70% and breach before the
 second payout < 30% per funded account. Futures-backtest input (mode c) waits for a futures data source; feed propbot
-trade CSVs through `tradelog` meanwhile. Open items: the 50K XFA scaling table is unverified (image not fetched).
+trade CSVs through `tradelog` meanwhile.
 
 ES orb_cloud re-run (2026-12-18): `examples/es_rerun_2026-12-18.py` / `.json`, page `examples/es_forward_page.html`.

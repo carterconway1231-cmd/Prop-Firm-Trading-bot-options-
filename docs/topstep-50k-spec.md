@@ -52,9 +52,8 @@ Simulation only: no broker, no orders, no keys. Python 3 + numpy (+ pandas for C
   where your MLL is at $0"; "MLL is set to $0 after your first Payout. If it's already at $0, it stays there"): it trails
   EOD like the Combine and locks at $0. After the first payout the floor is $0 permanently. Touch = account closed.
 - DLL carries over from the Combine ($1,000, same mechanics).
-- Scaling plan: max contracts by balance at the start of the session (does not increase mid-session). The 50K table is
-  an image on the help page and was NOT fetched (host blocked). UNVERIFIED default from older public versions:
-  balance < $1,500 → 2 minis; $1,500–$1,999.99 → 3 minis; ≥ $2,000 → 5 minis. Contracts above the cap are cut to the
+- Scaling plan: max contracts by balance at the start of the session (does not increase mid-session). 50K table (image
+  fetched 2026-12-18, `8284223-scaling-plan-table.png`): below $1,500 → 2 lots; $1,500–$2,000 → 3; above $2,000 → 5. Contracts above the cap are cut to the
   cap for that day (P&L and MAE scale per contract). Parameter; flagged in every report.
 - Payout path chosen at activation:
   - Standard: 5 winning days (day net P&L ≥ $150) in the current window, AND net profit since the last payout > $0
@@ -125,7 +124,7 @@ Every mode produces a sampler of trading DAYS. A day is a list of trades in time
 - Carter's gate line (`Manager/Prop-firm gate 2026-12-07.md`): PASS only if P(pass on the FIRST attempt, no resets) > 70% (rule 5 "pass the eval"; with unlimited resets almost any positive edge passes) AND funded breach < 30%.
   With `payout_goal` < 2 the XFA stops at the first payout, so breach before the 2nd payout cannot be measured: the
   number and the gate are reported as n/a.
-- Every report prints the assumptions flagged above (scaling table unverified, reset price with DLL, XFA MLL lock).
+- Every report prints the assumptions flagged above (reset price with DLL, XFA MLL lock, scaling-plan boundaries).
 
 ## 5. Optimizer (report only, `topstep_sim/optimize.py`)
 Grid over contracts, daily profit stop (none, 600, 900, 1200, 1500, 1600) and daily loss stop (none, 300, 500, 750)

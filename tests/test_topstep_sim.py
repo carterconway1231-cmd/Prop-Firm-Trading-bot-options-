@@ -294,7 +294,7 @@ def test_xfa_breach_before_first_payout_and_back2funded():
 def test_scaling_plan_cuts_oversize_days():
     assert R.max_contracts_for(-500, R.XFA_SCALING_50K) == 2
     assert R.max_contracts_for(1500, R.XFA_SCALING_50K) == 3
-    assert R.max_contracts_for(2000, R.XFA_SCALING_50K) == 5
+    assert R.max_contracts_for(2000.01, R.XFA_SCALING_50K) == 5
     rules = xfa_rules()
     state = XfaState.new(rules)
     pnl, *_ = simulate_xfa_day(win(1000), state, rules, contracts=5)   # 2 of 5 contracts allowed
@@ -414,7 +414,7 @@ def test_cli_numbers_prints_assumptions_and_gate(capsys, tmp_path):
     out_json = tmp_path / "s.json"
     main(["numbers", *NUMBERS, "--paths", "200", "--seed", "7", "--json", str(out_json)])
     text = capsys.readouterr().out
-    assert "UNVERIFIED" in text and "$85" in text and "lock at $0" in text
+    assert "Scaling Plan" in text and "$85" in text and "lock at $0" in text
     assert "Carter's gate:" in text
     assert json.loads(out_json.read_text())["n_paths"] == 200
 
@@ -424,11 +424,11 @@ def test_cli_tradelog_and_page(capsys, tmp_path):
     f.write_text("date,pnl\n" + "".join(f"2026-01-{d:02d},{p}\n"
                                         for d, p in [(5, 400), (6, -200), (7, 300), (8, 250)]))
     main(["tradelog", str(f), "--paths", "100"])
-    assert "UNVERIFIED" in capsys.readouterr().out
+    assert "Scaling Plan" in capsys.readouterr().out
     page = tmp_path / "p.html"
     main(["page", str(page), *NUMBERS, "--paths", "100", "--opt-paths", "20", "--grid-paths", "20"])
     html = page.read_text()
-    assert "cdn.plot.ly" in html and "UNVERIFIED" in html and "Optimizer" in html
+    assert "cdn.plot.ly" in html and "Scaling Plan" in html and "Optimizer" in html
 
 
 # --------------------------------------------------------------------------- review fixes 2026-12-18
@@ -569,3 +569,12 @@ def test_gate_uses_first_attempt_pass_not_pass_with_resets():
     s = simulate(src, n_paths=2000, seed=3)
     assert s["p_pass"] > 0.70 and s["p_first_attempt_pass"] < 0.70
     assert s["gate_pass"] is False
+
+
+def test_scaling_plan_matches_topstep_table_image():
+    from topstep_sim.rules import max_contracts_for, XFA_SCALING_50K
+    assert max_contracts_for(0.0, XFA_SCALING_50K) == 2
+    assert max_contracts_for(1_499.99, XFA_SCALING_50K) == 2
+    assert max_contracts_for(1_500.0, XFA_SCALING_50K) == 3
+    assert max_contracts_for(2_000.0, XFA_SCALING_50K) == 3
+    assert max_contracts_for(2_000.01, XFA_SCALING_50K) == 5
