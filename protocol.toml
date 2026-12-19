@@ -26,6 +26,9 @@ slippage_ticks = 1       # applied on entry AND exit
 instruments = ["MES", "MNQ"]   # must have files data/<SYMBOL>.csv
 timeframes = [1, 5]            # minutes; 1-minute data is resampled up
 # Years are split automatically: dev = all but last two, validation = N-1, holdout = N.
+# 2025-26 are locked exam years (vault lock, applied here 2026-12-19): every run reads bars up to
+# 2024-12-31 only, unless the command is given --exam (Carter's OK only). With 2021-24 data: dev
+# 2021-22, validation 2023, holdout 2024.
 
 [grid]
 # Every parameter varied, locked in advance. Cartesian product is tested.
@@ -34,14 +37,20 @@ stop_usd = [100.0, 150.0, 200.0]
 target_usd = [150.0, 200.0, 300.0]
 
 [gate]
-# Screening gate (Step 4), applied on the development set.
+# Carter's prop gate (2026-12-06, changed 2026-12-07): judged per strategy AND market. Each market
+# passes or fails on its own; the old "at least two markets" rule is dropped. Each market must still
+# work on at least min_timeframes_per_market timeframes, every one of them clearing the bar.
 min_t_dev = 1.5
 min_t_validation = 2.0
 max_top1pct_share = 0.5
 require_all_combos_positive = true
+min_timeframes_per_market = 2
 
 # Prop-firm rules (Step 6). PLACEHOLDERS: replace with the firm's written rules (Step 8).
+# While a section says placeholder = true (or has no flag), the lifecycle verdict is NOT-EVALUATED,
+# never PASS. Set placeholder = false only after copying the firm's written rules in.
 [firm.evaluation]
+placeholder = true
 account_size = 50000.0
 profit_target = 3000.0
 daily_loss_limit = 1000.0
@@ -55,6 +64,7 @@ min_days = 2
 max_days = 60                    # give up after this many trading days
 
 [firm.funded]
+placeholder = true
 account_size = 50000.0
 daily_loss_limit = 500.0
 daily_loss_is_breach = false

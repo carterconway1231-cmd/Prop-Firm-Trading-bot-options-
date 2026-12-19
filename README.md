@@ -11,14 +11,46 @@ firm's lifecycle. It does **not** place live orders.
 pip install pandas numpy pytest
 python -m pytest -q tests          # fill rules, look-ahead, lifecycle sanity
 python -m propbot synth            # synthetic bars for testing code only (no edge by construction)
-python -m propbot grid             # Step 3-4: dev-set grid + screening gate
-python -m propbot validate         # Step 5: top candidate on year N-1, no tuning
+python -m propbot grid             # Step 3-4: dev-set grid + screening gate, per market
+python -m propbot validate         # Step 5: each market's top candidate on year N-1, no tuning
 python -m propbot holdout          # final proof on year N; run once
-python -m propbot lifecycle --splits dev,validation   # Step 6: Monte Carlo eval + funded
+python -m propbot lifecycle --splits dev,validation   # Step 6: Monte Carlo eval + funded, per market
 ```
 
+`validate`, `holdout` and `lifecycle` take `--market MES` to run one market (default: every market
+with a dev-gate candidate). Every research command takes `--end YYYY-MM-DD` and `--exam`.
+
 Real data goes in `data/<SYMBOL>.csv` with columns `timestamp,open,high,low,close,volume`,
-1-minute bars, timestamps in exchange time (CT for CME). You need at least 3 calendar years.
+1-minute bars, timestamps in exchange time (CT for CME). You need at least 3 calendar years
+up to 2024-12-31 (see the lock below).
+
+## The 2025-26 lock
+
+2025 and 2026 are locked exam years (the vault's 2025-26 lock, applied to this harness on
+2026-12-19). Every command reads bars up to **2024-12-31**
+only, compared by calendar date, even if the CSV holds later bars. An `--end` on or after
+2025-01-01 is refused. The only way past it is `--exam` (Carter's OK only); it prints a warning.
+The year split runs on what is left, so 2021-24 data gives dev 2021-22, validation 2023, holdout
+2024. `results/candidates.json` records the data window, and `validate`/`holdout` refuse to run on
+a different window than the grid used.
+
+## The prop gate is per market
+
+Carter's prop gate (2026-12-06, changed 2026-12-07) judges a strategy **per market**: a bot can run
+a different strategy on each market, so one strategy does not need to work on several. The old
+"at least two markets" rule is gone. On each market the strategy must still work on at least
+`min_timeframes_per_market` (2) timeframes, with every timeframe clearing the bar (mean > 0,
+t > `min_t_dev` on dev and > `min_t_validation` on validation, best-1%-day share < 50%).
+`results/candidates.json` keeps candidates per market, and a market is validated only with params
+that passed the dev gate on that same market. The lifecycle sim (gate rule 5) runs on one market's
+trades at a time.
+
+## Placeholder firm rules
+
+The `[firm.evaluation]` and `[firm.funded]` rules in `protocol.toml` are placeholders and say
+`placeholder = true`. While any section used is a placeholder (or has no flag), the lifecycle
+verdict is **NOT-EVALUATED**, never PASS: the numbers say nothing about a real firm. Copy in the
+firm's written rules and set `placeholder = false` (Step 8) to get PASS or FAIL.
 
 ## Where things are
 
@@ -28,7 +60,8 @@ Real data goes in `data/<SYMBOL>.csv` with columns `timestamp,open,high,low,clos
 | `propbot/engine.py` | Deterministic bar engine. Entries at next open, exits before entries, pessimistic same-bar stop/target, gaps fill at open, 1 tick slippage each side, daily-limit auto-liquidation, profit cap. |
 | `propbot/strategies.py` | `orb` (opening-range breakout) and `vwap_revert` (VWAP fade, TWAP fallback with no volume). Signals at bar *i* use only bars before *i*. |
 | `propbot/metrics.py` | Mean daily P&L, t-stat, Sharpe, max drawdown, win rate, share of profit from the best 1% of days. No-trade days count as zero. |
-| `propbot/research.py` | Year splits, grid, gate (every market x timeframe must pass), locked validation/holdout with an access log. |
+| `propbot/data.py` | CSV loading, resampling, year splits, and the 2025-26 lock (`apply_lock`, default end 2024-12-31). |
+| `propbot/research.py` | Year splits, grid, per-market gate (every timeframe on that market must pass), locked validation/holdout per market with an access log, lifecycle verdict (NOT-EVALUATED on placeholder firm rules). |
 | `propbot/lifecycle.py` | Block-bootstrap Monte Carlo of evaluation then funded phase to N payouts, with trailing/static drawdown, daily limits, consistency and payout rules. |
 | `results/` | `trials.csv` (every trial ever run), `grid_summary.csv`, `candidates.json`, `access_log.csv`. |
 
@@ -36,8 +69,11 @@ Real data goes in `data/<SYMBOL>.csv` with columns `timestamp,open,high,low,clos
 
 * Validation and holdout refuse to run unless the params passed the dev gate and `protocol.toml`
   is unchanged since the grid ran. Every look is logged and repeat looks print a warning.
-* The gate requires at least two markets and two timeframes, and every combination must have
-  mean > 0, t above the threshold, and best-1%-day share < 50%.
+* The gate is judged per market: each market needs at least two timeframes, and every timeframe
+  on it must have mean > 0, t above the threshold, and best-1%-day share < 50%. Other markets
+  don't count for or against it.
+* Research reads data only up to 2024-12-31 unless `--exam` is given.
+* Placeholder firm rules give a NOT-EVALUATED lifecycle verdict, never PASS.
 * The lifecycle sim applies each phase's own daily limits to the raw trade stream, and checks
   each trade's worst open P&L against the daily limit and drawdown floor.
 
@@ -46,4 +82,4 @@ Real data goes in `data/<SYMBOL>.csv` with columns `timestamp,open,high,low,clos
 * One position at a time per instrument; fixed contracts.
 * Lifecycle bootstrap treats days as exchangeable within 5-day blocks; it can't model regime change.
 * Intraday trailing drawdown uses the best closed-trade equity during the day, not tick highs.
-* Firm rules in `protocol.toml` are placeholders until you replace them with the firm's written rules (Step 8).
+* Firm rules in `protocol.toml` are placeholders (`placeholder = true`) until you replace them with the firm's written rules (Step 8).
