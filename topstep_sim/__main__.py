@@ -7,6 +7,8 @@
   page      write a Plotly HTML page (numbers flags, or --tradelog FILE)
 
 Simulation only: no broker, no orders, no network.
+Trade logs with trades dated 2025-01-01 or later are refused: 2025-26 are locked exam years,
+opened only with --exam (Carter's OK only).
 """
 from __future__ import annotations
 
@@ -18,7 +20,7 @@ from dataclasses import replace
 
 from . import report
 from .engine import run_paths, simulate, summarize
-from .inputs import ParametricInput, TradeLogInput
+from .inputs import LockedDataError, ParametricInput, TradeLogInput
 from .optimize import LOSS_STOPS, PROFIT_STOPS, optimize, winrate_r_grid
 from .rules import COMMISSION_ES, COMMISSION_MES, Controls, make_config
 
@@ -45,7 +47,7 @@ def add_common(p, default_paths=20_000):
     g.add_argument("--payout-goal", type=positive_int, default=3,
                    help="payouts per XFA before the model stops (the gate needs 2 or more)")
     g.add_argument("--xfa-max-days", type=int, default=252)
-    g.add_argument("--rebill-days", type=int, default=21, help="sessions between rebills (30 calendar days)")
+    g.add_argument("--rebill-days", type=positive_int, default=21, help="sessions between rebills (30 calendar days)")
     g.add_argument("--profit-stop", type=float, default=None, help="personal daily profit stop $")
     g.add_argument("--loss-stop", type=float, default=None, help="personal daily loss stop $")
     g.add_argument("--contracts", type=positive_int, default=1,
@@ -78,6 +80,8 @@ def add_tradelog_options(p):
     g.add_argument("--mae-unknown", choices=["conservative", "close"], default="conservative")
     g.add_argument("--gross", action="store_true", help="log P&L is gross: subtract commission")
     g.add_argument("--risk-scale", type=float, default=1.0, help="multiply log $ by this (e.g. R x $ risk)")
+    g.add_argument("--exam", action="store_true",
+                   help="read trades in the locked 2025-26 exam years. Carter's OK only.")
 
 
 def config_from(a, run_xfa=True):
@@ -103,9 +107,15 @@ def numbers_input(a):
 
 
 def tradelog_input(a, file):
-    return TradeLogInput.from_csv(file, block=a.block, mae_unknown=a.mae_unknown, gross=a.gross,
-                                  commission=commission(a), contracts=a.contracts or 1,
-                                  risk_scale=a.risk_scale, micro=a.micro)
+    if a.exam:
+        print("WARNING: --exam reads the locked 2025-26 exam years. Carter's OK only; every look uses up "
+              "the untouched test.", file=sys.stderr)
+    try:
+        return TradeLogInput.from_csv(file, block=a.block, mae_unknown=a.mae_unknown, gross=a.gross,
+                                      commission=commission(a), contracts=a.contracts or 1,
+                                      risk_scale=a.risk_scale, micro=a.micro, exam=a.exam)
+    except LockedDataError as e:
+        raise SystemExit(str(e)) from None
 
 
 def write_json(path, payload):

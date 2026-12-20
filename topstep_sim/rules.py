@@ -239,6 +239,8 @@ def make_config(path: str = "naf", dll: bool = True, xfa_path: str = "standard",
                 payout_goal: int = XFA_PAYOUT_GOAL, xfa_max_sessions: int = XFA_MAX_SESSIONS,
                 rebill_every: int = REBILL_EVERY_SESSIONS, run_xfa: bool = True) -> Config:
     """Build a consistent Config: the DLL choice changes prices, payout caps and both accounts."""
+    if rebill_every < 1:
+        raise ValueError(f"rebill_every must be >= 1 session, got {rebill_every}")
     dll_value = DAILY_LOSS_LIMIT if dll else None
     fees = replace(fees_for(path, dll), rebill_every=rebill_every)
     return Config(

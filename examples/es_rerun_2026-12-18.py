@@ -29,7 +29,9 @@ for name, edge in [("forward 19 trades (+0.42R)", None), ("history 2026 (+0.28R)
         d.to_csv(f.name, index=False)
     for path in ("naf", "standard"):
         for mae in ("conservative", "close"):
-            src = TradeLogInput.from_csv(f.name, mae_unknown=mae)
+            # exam=True on purpose: these are the 2026-11-12..2026-12-11 forward paper trades, i.e. this
+            # run IS the forward exam (2025-26 lock). Without it the loader refuses the 2026 dates.
+            src = TradeLogInput.from_csv(f.name, mae_unknown=mae, exam=True)
             s = simulate(src, make_config(path=path, dll=True), n_paths=20000, seed=20261218)
             out[f"{name} | {path} | mae {mae}"] = {k: s.get(k) for k in KEYS}
     os.unlink(f.name)

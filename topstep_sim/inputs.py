@@ -17,6 +17,27 @@ from .rules import COMMISSION_ES, MICROS_PER_MINI
 
 EXCHANGE_TZ = "America/Chicago"
 
+# The vault's 2025-26 lock (same rule as propbot/data.py): 2025-2026 are locked exam years. A trade
+# log with any trade dated on or after LOCK_START is refused unless the caller opts in with the named
+# flag --exam (Python: exam=True), which needs Carter's OK.
+LOCK_START = pd.Timestamp("2025-01-01")
+
+
+class LockedDataError(ValueError):
+    """A trade log has trades in the locked exam years and --exam / exam=True was not given."""
+
+
+def check_lock(when: pd.Series, exam: bool = False, source: str = "trade log") -> None:
+    """Refuse trade times on or after 2025-01-01 unless exam. Compares calendar dates."""
+    if exam or when.empty:
+        return
+    locked = when.dt.normalize() >= LOCK_START
+    if locked.any():
+        last = when[locked].max().date()
+        raise LockedDataError(
+            f"{source}: {int(locked.sum())} trade(s) dated 2025-01-01 or later (latest {last}) are inside "
+            "the locked exam years (2025-26); pass --exam (Python: exam=True) only with Carter's OK")
+
 Trade = tuple[float, float]
 Day = tuple[Trade, ...]
 
@@ -108,17 +129,18 @@ class TradeLogInput:
     @classmethod
     def from_csv(cls, path, block: int = 1, mae_unknown: str = "conservative", gross: bool = False,
                  commission: float = COMMISSION_ES, contracts: int = 1,
-                 risk_scale: float = 1.0, micro: bool = False) -> "TradeLogInput":
+                 risk_scale: float = 1.0, micro: bool = False, exam: bool = False) -> "TradeLogInput":
         df = pd.read_csv(path)
         return cls.from_frame(df, block=block, mae_unknown=mae_unknown, gross=gross,
                               commission=commission, contracts=contracts, risk_scale=risk_scale,
-                              source=str(path), micro=micro)
+                              source=str(path), micro=micro, exam=exam)
 
     @classmethod
     def from_frame(cls, df: pd.DataFrame, block: int = 1, mae_unknown: str = "conservative",
                    gross: bool = False, commission: float = COMMISSION_ES, contracts: int = 1,
                    risk_scale: float = 1.0, source: str = "trade log",
-                   micro: bool = False) -> "TradeLogInput":
+                   micro: bool = False, exam: bool = False) -> "TradeLogInput":
+        """exam=True opens trade logs dated in the locked 2025-26 exam years (Carter's OK only)."""
         if "pnl" not in df.columns:
             raise ValueError("trade log needs a 'pnl' column")
         if "date" in df.columns:
@@ -127,6 +149,7 @@ class TradeLogInput:
             when = _parse_times(df["exit_time"])
         else:
             raise ValueError("trade log needs a 'date' column (or propbot's 'exit_time')")
+        check_lock(when, exam=exam, source=source)
         if mae_unknown not in ("conservative", "close"):
             raise ValueError("mae_unknown must be 'conservative' or 'close'")
 

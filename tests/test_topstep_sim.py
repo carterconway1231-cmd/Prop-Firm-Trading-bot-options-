@@ -347,9 +347,10 @@ def test_typed_numbers_are_gross():
 
 
 # --------------------------------------------------------------------------- trade log CSV
+# Dates are 2015: same weekdays and DST dates as 2026, and outside the 2025-26 lock.
 def test_tradelog_date_pnl_mae(tmp_path):
     f = tmp_path / "log.csv"
-    f.write_text("date,pnl,mae\n2026-01-05,100,-50\n2026-01-05,-80,-120\n2026-01-08,200,-10\n")
+    f.write_text("date,pnl,mae\n2015-01-05,100,-50\n2015-01-05,-80,-120\n2015-01-08,200,-10\n")
     log = TradeLogInput.from_csv(f)
     assert len(log.days) == 4                                    # Mon..Thu, Tue and Wed empty
     assert log.days[0] == ((100.0, -50.0), (-80.0, -120.0))
@@ -359,7 +360,7 @@ def test_tradelog_date_pnl_mae(tmp_path):
 
 def test_tradelog_unknown_mae_rules(tmp_path):
     f = tmp_path / "log.csv"
-    f.write_text("date,pnl\n2026-01-02,300\n2026-01-05,-100\n2026-01-05,-300\n")
+    f.write_text("date,pnl\n2015-01-02,300\n2015-01-05,-100\n2015-01-05,-300\n")
     log = TradeLogInput.from_csv(f)
     assert len(log.days) == 2                                    # Fri, then Mon (weekend skipped)
     assert log.days[0] == ((300.0, -200.0),)                     # mean loss 200
@@ -371,9 +372,9 @@ def test_tradelog_unknown_mae_rules(tmp_path):
 def test_tradelog_propbot_format_and_gross(tmp_path):
     f = tmp_path / "trades.csv"
     pd.DataFrame({
-        "day": ["2026-01-06", "2026-01-06"],
-        "entry_time": ["2026-01-06 09:00", "2026-01-06 08:40"],
-        "exit_time": ["2026-01-06 10:00", "2026-01-06 09:10"],
+        "day": ["2015-01-06", "2015-01-06"],
+        "entry_time": ["2015-01-06 09:00", "2015-01-06 08:40"],
+        "exit_time": ["2015-01-06 10:00", "2015-01-06 09:10"],
         "pnl": [50.0, -20.0], "mae": [-10.0, -30.0],
     }).to_csv(f, index=False)
     log = TradeLogInput.from_csv(f)
@@ -421,7 +422,7 @@ def test_cli_numbers_prints_assumptions_and_gate(capsys, tmp_path):
 
 def test_cli_tradelog_and_page(capsys, tmp_path):
     f = tmp_path / "log.csv"
-    f.write_text("date,pnl\n" + "".join(f"2026-01-{d:02d},{p}\n"
+    f.write_text("date,pnl\n" + "".join(f"2015-01-{d:02d},{p}\n"
                                         for d, p in [(5, 400), (6, -200), (7, 300), (8, 250)]))
     main(["tradelog", str(f), "--paths", "100"])
     assert "Scaling Plan" in capsys.readouterr().out
@@ -492,13 +493,13 @@ def test_split_assumption_and_first_10k_option():
 
 
 def test_tradelog_rejects_positive_mae():
-    df = pd.DataFrame({"date": ["2026-01-05", "2026-01-06"], "pnl": [100, -50], "mae": [1500, 80]})
+    df = pd.DataFrame({"date": ["2015-01-05", "2015-01-06"], "pnl": [100, -50], "mae": [1500, 80]})
     with pytest.raises(ValueError, match="mae"):
         TradeLogInput.from_frame(df)
 
 
 def test_tradelog_dst_offsets_parse_in_exchange_time():
-    df = pd.DataFrame({"exit_time": ["2026-01-05 10:00:00-06:00", "2026-03-10 23:30:00-05:00"],
+    df = pd.DataFrame({"exit_time": ["2015-01-05 10:00:00-06:00", "2015-03-10 23:30:00-05:00"],
                        "pnl": [10.0, -5.0], "mae": [-1.0, -5.0]})
     log = TradeLogInput.from_frame(df)
     assert log.days[0] == ((10.0, -1.0),)
@@ -578,3 +579,51 @@ def test_scaling_plan_matches_topstep_table_image():
     assert max_contracts_for(1_500.0, XFA_SCALING_50K) == 3
     assert max_contracts_for(2_000.0, XFA_SCALING_50K) == 3
     assert max_contracts_for(2_000.01, XFA_SCALING_50K) == 5
+
+
+# --------------------------------------------------------------------------- 2025-26 lock (2026-12-20)
+def test_tradelog_locked_years_refused_without_exam(tmp_path):
+    from topstep_sim.inputs import LockedDataError
+    df = pd.DataFrame({"date": ["2024-12-31", "2025-01-02"], "pnl": [100.0, -50.0]})
+    with pytest.raises(LockedDataError, match=r"locked exam years \(2025-26\).*--exam .*exam=True"):
+        TradeLogInput.from_frame(df)
+    f = tmp_path / "log.csv"
+    df.to_csv(f, index=False)
+    with pytest.raises(LockedDataError, match="2025-01-02"):
+        TradeLogInput.from_csv(f)
+    # a timestamp late on 31 Dec 2024 (exchange time) is still 2024
+    late = pd.DataFrame({"exit_time": ["2024-12-31 23:30:00-06:00"], "pnl": [10.0]})
+    assert len(TradeLogInput.from_frame(late).days) == 1
+
+
+def test_tradelog_locked_years_accepted_with_exam(tmp_path):
+    df = pd.DataFrame({"date": ["2026-11-12", "2026-11-13"], "pnl": [100.0, -50.0]})
+    log = TradeLogInput.from_frame(df, exam=True)
+    assert log.days == (((100.0, -50.0),), ((-50.0, -50.0),))   # unknown MAE: mean loss 50
+    f = tmp_path / "log.csv"
+    df.to_csv(f, index=False)
+    assert TradeLogInput.from_csv(f, exam=True).days == log.days
+
+
+def test_tradelog_pre_2025_accepted_without_exam():
+    df = pd.DataFrame({"date": ["2021-03-01", "2024-12-31"], "pnl": [100.0, -50.0]})
+    assert len(TradeLogInput.from_frame(df).days) > 0
+
+
+def test_cli_tradelog_refuses_locked_years_without_exam(capsys, tmp_path):
+    f = tmp_path / "log.csv"
+    f.write_text("date,pnl\n2024-12-30,400\n2025-01-02,-200\n")
+    for argv in (["tradelog", str(f)], ["optimize", "tradelog", str(f)],
+                 ["page", str(tmp_path / "p.html"), "--tradelog", str(f)]):
+        with pytest.raises(SystemExit, match="locked exam years"):
+            main([*argv, "--paths", "10"])
+    main(["tradelog", str(f), "--paths", "10", "--exam"])
+    captured = capsys.readouterr()
+    assert "Scaling Plan" in captured.out and "WARNING: --exam" in captured.err
+
+
+def test_rebill_days_must_be_positive():
+    with pytest.raises(ValueError, match="rebill_every"):
+        R.make_config(rebill_every=0)
+    with pytest.raises(SystemExit):
+        main(["numbers", *NUMBERS, "--paths", "10", "--rebill-days", "0"])

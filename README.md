@@ -96,10 +96,14 @@ python -m pytest -q tests
 # typed numbers (gross $ per contract)
 python -m topstep_sim numbers --win-rate 0.47 --avg-win 1050 --avg-loss 350 --trades-per-day 0.85
 # trade log CSV: date,pnl[,mae]  (or propbot's exit_time,pnl,mae); R logs with --risk-scale
-python -m topstep_sim tradelog examples/es_orb_cloud_forward_19_R.csv --risk-scale 350
+python -m topstep_sim tradelog examples/es_orb_cloud_forward_19_R.csv --risk-scale 350 --exam
 python -m topstep_sim optimize numbers --win-rate 0.47 --avg-win 1050 --avg-loss 350 --trades-per-day 0.85
-python -m topstep_sim page out.html --tradelog examples/es_orb_cloud_forward_19_R.csv --risk-scale 350
+python -m topstep_sim page out.html --tradelog examples/es_orb_cloud_forward_19_R.csv --risk-scale 350 --exam
 ```
+
+The 2025-26 lock applies here too: a trade log with any trade dated 2025-01-01 or later is refused unless you pass
+`--exam` (Python: `exam=True`), Carter's OK only; it prints a warning. The example ES log is the 2026 forward exam,
+so its commands above carry `--exam`. The HTML page loads Plotly from its CDN, so it needs internet to draw its charts.
 
 What it models: intraday MLL touch through each trade's worst open loss, end-of-day trailing floor locking at
 $50,000, the 55% consistency target raise, 2-day minimum, the optional $1,000 DLL (default on), resets/credits/rebills,
