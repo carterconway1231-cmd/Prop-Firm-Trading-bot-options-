@@ -39,14 +39,30 @@ def grid_points(proto: dict) -> list[dict]:
 _bars_cache: dict = {}
 
 
+def lock_settings(proto: dict) -> tuple[str | None, bool]:
+    """(end, allow_locked) for this run. Set by the CLI as proto['_end'] / proto['_exam'];
+    the default is end 2024-12-31 with the 2025-26 exam years locked."""
+    return proto.get("_end"), bool(proto.get("_exam", False))
+
+
+def data_window(proto: dict) -> str:
+    end, exam = lock_settings(proto)
+    if end is not None:
+        return str(pd.Timestamp(end).date())
+    return "all" if exam else str(D.RESEARCH_END.date())
+
+
 def bars(proto: dict, symbol: str, tf: int, split: str) -> pd.DataFrame:
-    key = (symbol, tf, split, proto["session"]["start"], proto["session"]["end"])
+    end, exam = lock_settings(proto)
+    tail = (proto["session"]["start"], proto["session"]["end"], str(end), exam)
+    key = (symbol, tf, split, *tail)
     if key not in _bars_cache:
         df = D.load_bars(DATA / f"{symbol}.csv")
+        df = D.apply_lock(df, end, allow_locked=exam)
         df = D.session_filter(df, proto["session"]["start"], proto["session"]["end"])
         parts = D.split_years(df)
         for name in ("dev", "validation", "holdout"):
-            _bars_cache[(symbol, tf, name, *key[3:])] = D.resample(parts[name], tf)
+            _bars_cache[(symbol, tf, name, *tail)] = D.resample(parts[name], tf)
     return _bars_cache[key]
 
 
@@ -87,9 +103,9 @@ def log_trial(row: dict):
         w.writerow({k: row.get(k) for k in TRIAL_FIELDS})
 
 
-def evaluate(proto: dict, params: dict, split: str) -> list[dict]:
+def evaluate(proto: dict, params: dict, split: str, markets: list[str] | None = None) -> list[dict]:
     rows = []
-    for sym in proto["data"]["instruments"]:
+    for sym in markets or proto["data"]["instruments"]:
         for tf in proto["data"]["timeframes"]:
             res = run_one(proto, params, sym, tf, split)
             m = summarize(res.daily, res.trades)
@@ -101,72 +117,134 @@ def evaluate(proto: dict, params: dict, split: str) -> list[dict]:
     return rows
 
 
-def gate(rows: list[dict], min_t: float, max_share: float, all_positive: bool) -> tuple[bool, list[str]]:
-    """Every instrument x timeframe combo must clear the bar, not just the average."""
-    why = []
-    combos = {(r["instrument"], r["timeframe"]) for r in rows}
-    if len({c[0] for c in combos}) < 2 or len({c[1] for c in combos}) < 2:
-        why.append("needs at least two markets and two timeframes")
+def gate(rows: list[dict], min_t: float, max_share: float, all_positive: bool,
+         min_timeframes: int = 2) -> dict[str, tuple[bool, list[str]]]:
+    """Carter's prop gate (2026-12-06, changed 2026-12-07): judged per strategy AND market.
+
+    Returns {market: (passed, reasons)}. A market passes if it was tested on at least
+    min_timeframes timeframes and every timeframe on it clears the bar. Other markets don't
+    matter: the old "needs at least two markets" rule was dropped on 2026-12-07.
+    """
+    by_market: dict[str, list[dict]] = {}
     for r in rows:
-        tag = f"{r['instrument']}/{r['timeframe']}m"
-        if all_positive and r["mean_daily"] <= 0:
-            why.append(f"{tag} mean {r['mean_daily']:.2f} <= 0")
-        if r["t_stat"] < min_t:
-            why.append(f"{tag} t {r['t_stat']:.2f} < {min_t}")
-        if not r["top1pct_share"] < max_share:
-            why.append(f"{tag} top-1% share {r['top1pct_share']:.2f} >= {max_share}")
-    return (not why), why
-
-
-def grid_search(proto: dict) -> pd.DataFrame:
-    g = proto["gate"]
-    summary = []
-    for params in grid_points(proto):
-        rows = evaluate(proto, params, "dev")
-        ok, why = gate(rows, g["min_t_dev"], g["max_top1pct_share"], g["require_all_combos_positive"])
-        summary.append({"params": json.dumps(params, sort_keys=True), "passed": ok,
-                        "min_t": min(r["t_stat"] for r in rows),
-                        "mean_daily_avg": sum(r["mean_daily"] for r in rows) / len(rows),
-                        "max_top_share": max(r["top1pct_share"] for r in rows),
-                        "reasons": "; ".join(why[:4])})
-    out = pd.DataFrame(summary).sort_values("min_t", ascending=False)
-    RESULTS.mkdir(exist_ok=True)
-    out.to_csv(RESULTS / "grid_summary.csv", index=False)
-    passed = [json.loads(p) for p in out.loc[out["passed"], "params"]]
-    (RESULTS / "candidates.json").write_text(json.dumps(
-        {"protocol": proto["_hash"], "candidates": passed}, indent=2))
+        by_market.setdefault(r["instrument"], []).append(r)
+    out = {}
+    for mkt, mrows in by_market.items():
+        why = []
+        tfs = {r["timeframe"] for r in mrows}
+        if len(tfs) < min_timeframes:
+            why.append(f"{mkt}: needs at least {min_timeframes} timeframes, has {len(tfs)}")
+        for r in mrows:
+            tag = f"{mkt}/{r['timeframe']}m"
+            if all_positive and r["mean_daily"] <= 0:
+                why.append(f"{tag} mean {r['mean_daily']:.2f} <= 0")
+            if not r["t_stat"] > min_t:
+                why.append(f"{tag} t {r['t_stat']:.2f} <= {min_t}")
+            if not r["top1pct_share"] < max_share:
+                why.append(f"{tag} top-1% share {r['top1pct_share']:.2f} >= {max_share}")
+        out[mkt] = (not why, why)
     return out
 
 
-def _access_log(split: str, proto: dict, params: dict) -> int:
+def _gate_args(proto: dict, which: str) -> dict:
+    g = proto["gate"]
+    return {"min_t": g["min_t_dev"] if which == "dev" else g["min_t_validation"],
+            "max_share": g["max_top1pct_share"],
+            "all_positive": g["require_all_combos_positive"] if which == "dev" else True,
+            "min_timeframes": g.get("min_timeframes_per_market", 2)}
+
+
+def grid_search(proto: dict) -> pd.DataFrame:
+    """One summary row per (params, market). Candidates are kept per market."""
+    summary = []
+    for params in grid_points(proto):
+        rows = evaluate(proto, params, "dev")
+        verdicts = gate(rows, **_gate_args(proto, "dev"))
+        for mkt, (ok, why) in verdicts.items():
+            mrows = [r for r in rows if r["instrument"] == mkt]
+            summary.append({"market": mkt, "params": json.dumps(params, sort_keys=True), "passed": ok,
+                            "min_t": min(r["t_stat"] for r in mrows),
+                            "mean_daily_avg": sum(r["mean_daily"] for r in mrows) / len(mrows),
+                            "max_top_share": max(r["top1pct_share"] for r in mrows),
+                            "reasons": "; ".join(why[:4])})
+    out = pd.DataFrame(summary).sort_values(["min_t"], ascending=False)
+    RESULTS.mkdir(exist_ok=True)
+    out.to_csv(RESULTS / "grid_summary.csv", index=False)
+    cands = {m: [] for m in proto["data"]["instruments"]}
+    for row in out.itertuples():
+        if row.passed:
+            cands[row.market].append(json.loads(row.params))
+    (RESULTS / "candidates.json").write_text(json.dumps(
+        {"protocol": proto["_hash"], "end": data_window(proto), "exam": lock_settings(proto)[1],
+         "candidates": cands}, indent=2))
+    return out
+
+
+def _access_log(split: str, proto: dict, params: dict, market: str) -> int:
     path = RESULTS / "access_log.csv"
     prior = 0
     if path.exists():
-        prior = sum(1 for line in path.read_text().splitlines()[1:] if f",{split}," in line)
+        prior = sum(1 for line in path.read_text().splitlines()[1:]
+                    if f",{split}," in line and f",{market}," in line)
     new = not path.exists()
     with path.open("a", newline="") as f:
         w = csv.writer(f)
         if new:
-            w.writerow(["logged_at", "split", "protocol", "params"])
-        w.writerow([datetime.now(timezone.utc).isoformat(timespec="seconds"), split, proto["_hash"],
+            w.writerow(["logged_at", "split", "protocol", "market", "params"])
+        w.writerow([datetime.now(timezone.utc).isoformat(timespec="seconds"), split, proto["_hash"], market,
                     json.dumps(params, sort_keys=True)])
     return prior
 
 
-def locked_run(proto: dict, split: str, params: dict | None = None) -> tuple[bool, list[str], list[dict], int]:
-    """Validation or holdout with a candidate that passed the dev gate. No tuning."""
+def load_candidates() -> dict:
     cands = json.loads((RESULTS / "candidates.json").read_text())
+    if not isinstance(cands.get("candidates"), dict):
+        raise SystemExit("results/candidates.json is from before the per-market gate. Re-run the grid.")
+    return cands
+
+
+def locked_run(proto: dict, split: str, market: str, params: dict | None = None
+               ) -> tuple[bool, list[str], list[dict], int]:
+    """Validation or holdout for ONE market, with params that passed the dev gate on that market.
+    No tuning."""
+    cands = load_candidates()
+    mine = cands["candidates"].get(market, [])
     if params is None:
-        if not cands["candidates"]:
-            raise SystemExit("No candidate passed the development gate. Per Step 9: don't touch "
-                             "validation; move to a different hypothesis.")
-        params = cands["candidates"][0]
-    elif params not in cands["candidates"]:
-        raise SystemExit("Those params did not pass the dev gate; refusing to peek at locked data.")
+        if not mine:
+            raise SystemExit(f"No candidate passed the development gate on {market}. Per Step 9: don't "
+                             "touch validation; move to a different hypothesis.")
+        params = mine[0]
+    elif params not in mine:
+        raise SystemExit(f"Those params did not pass the dev gate on {market}; refusing to peek at locked data.")
     if cands["protocol"] != proto["_hash"]:
         raise SystemExit("protocol.toml changed since the grid ran. Re-run the grid first.")
-    prior = _access_log(split, proto, params)
-    rows = evaluate(proto, params, split)
-    g = proto["gate"]
-    ok, why = gate(rows, g["min_t_validation"], g["max_top1pct_share"], True)
+    if cands.get("end") != data_window(proto) or bool(cands.get("exam")) != lock_settings(proto)[1]:
+        raise SystemExit(f"The grid ran on data window end={cands.get('end')} exam={cands.get('exam')}; this run "
+                         f"is end={data_window(proto)}. Use the same --end/--exam or re-run the grid.")
+    prior = _access_log(split, proto, params, market)
+    rows = evaluate(proto, params, split, markets=[market])
+    ok, why = gate(rows, **_gate_args(proto, "validation"))[market]
     return ok, why, rows, prior
+
+
+STEP6_PASS_RATE = 0.70
+STEP6_MAX_BREACH = 0.30
+
+
+def placeholder_sections(firm: dict) -> list[str]:
+    """Firm-rule sections still marked placeholder. A section without the flag counts as a
+    placeholder: real rules must say placeholder = false explicitly (Step 8)."""
+    return [name for name in ("evaluation", "funded") if firm.get(name, {}).get("placeholder", True)]
+
+
+def lifecycle_verdict(out: dict, firm: dict) -> tuple[str, str]:
+    """Step 6 / gate rule 5 verdict: PASS, FAIL, or NOT-EVALUATED when any firm rule used is a
+    placeholder (the numbers then say nothing about a real firm, so they never count as a PASS)."""
+    ph = placeholder_sections(firm)
+    if ph:
+        return "NOT-EVALUATED", (f"firm rules [{', '.join('firm.' + p for p in ph)}] are placeholders; "
+                                 "replace them with the firm's written rules and set placeholder = false")
+    good = out["eval_pass_rate"] > STEP6_PASS_RATE and out["funded_breach_before_goal"] < STEP6_MAX_BREACH
+    target = f"pass > {STEP6_PASS_RATE:.0%}, funded breach < {STEP6_MAX_BREACH:.0%}"
+    return ("PASS", f"meets Step 6 targets ({target})") if good else \
+        ("FAIL", f"does NOT meet Step 6 targets ({target})")

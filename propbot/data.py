@@ -12,6 +12,38 @@ import pandas as pd
 
 from .instruments import get as get_instrument
 
+# The vault's 2025-26 lock (applied to this harness 2026-12-19): 2025-2026 are locked exam years.
+# Research runs stop at RESEARCH_END by default; the only way past it is the named opt-in --exam
+# (allow_locked=True), which needs Carter's OK.
+RESEARCH_END = pd.Timestamp("2024-12-31")
+LOCK_START = pd.Timestamp("2025-01-01")
+
+
+class LockedDataError(ValueError):
+    """A research run asked for bars in the locked exam years without --exam."""
+
+
+def apply_lock(df: pd.DataFrame, end: str | pd.Timestamp | None = None,
+               allow_locked: bool = False) -> pd.DataFrame:
+    """Keep bars whose calendar date is <= end.
+
+    end defaults to RESEARCH_END (2024-12-31). Without allow_locked, an end on or after 2025-01-01
+    raises LockedDataError. With allow_locked and no end, all bars are kept. Compares dates, not
+    timestamps, so every bar of the end day is kept and none of the next day.
+    """
+    if end is None:
+        if allow_locked:
+            return df
+        end = RESEARCH_END
+    end = pd.Timestamp(end)
+    if end.tzinfo is not None:   # compare calendar dates; a zone on --end must not crash the check
+        end = end.tz_localize(None)
+    end = end.normalize()
+    if not allow_locked and end >= LOCK_START:
+        raise LockedDataError(f"end {end.date()} is inside the locked exam years (2025-26); "
+                              "pass --exam only with Carter's OK")
+    return df[df.index.date <= end.date()]
+
 
 def load_bars(path: str | Path) -> pd.DataFrame:
     df = pd.read_csv(path, parse_dates=["timestamp"])
