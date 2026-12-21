@@ -103,11 +103,16 @@ def log_trial(row: dict):
         w.writerow({k: row.get(k) for k in TRIAL_FIELDS})
 
 
-def evaluate(proto: dict, params: dict, split: str, markets: list[str] | None = None) -> list[dict]:
+def evaluate(proto: dict, params: dict, split: str, markets: list[str] | None = None,
+             daily: dict | None = None) -> list[dict]:
+    """Summary rows, one per (market, timeframe). Pass a dict as daily to also get each run's daily
+    P&L series keyed (market, timeframe) (2026-12-21, for the overfit report); the return is unchanged."""
     rows = []
     for sym in markets or proto["data"]["instruments"]:
         for tf in proto["data"]["timeframes"]:
             res = run_one(proto, params, sym, tf, split)
+            if daily is not None:
+                daily[(sym, tf)] = res.daily["pnl"]
             m = summarize(res.daily, res.trades)
             row = {"logged_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                    "protocol": proto["_hash"], "split": split, "strategy": proto["hypothesis"]["name"],
@@ -157,8 +162,13 @@ def _gate_args(proto: dict, which: str) -> dict:
 def grid_search(proto: dict) -> pd.DataFrame:
     """One summary row per (params, market). Candidates are kept per market."""
     summary = []
+    series = {}   # "market|tf|params" -> dev daily P&L, every variant tried (the overfit report needs them all)
     for params in grid_points(proto):
-        rows = evaluate(proto, params, "dev")
+        daily = {}
+        rows = evaluate(proto, params, "dev", daily=daily)
+        pj = json.dumps(params, sort_keys=True)
+        for (mkt, tf), pnl in daily.items():
+            series[f"{mkt}|{tf}|{pj}"] = pnl
         verdicts = gate(rows, **_gate_args(proto, "dev"))
         for mkt, (ok, why) in verdicts.items():
             mrows = [r for r in rows if r["instrument"] == mkt]
@@ -177,7 +187,72 @@ def grid_search(proto: dict) -> pd.DataFrame:
     (RESULTS / "candidates.json").write_text(json.dumps(
         {"protocol": proto["_hash"], "end": data_window(proto), "exam": lock_settings(proto)[1],
          "candidates": cands}, indent=2))
+    grid_overfit(proto, series)
     return out
+
+
+def grid_overfit(proto: dict, series: dict) -> dict:
+    """REPORT ONLY (2026-12-21): the vault's overfitting report (PBO, DSR, SPA, MinTRL) on every dev
+    variant, per market and overall. Never touches passed / candidates.json / the gate, and never fails
+    the grid: an error is written into grid_overfit.json instead."""
+    RESULTS.mkdir(exist_ok=True)
+    out = {"protocol": proto["_hash"], "end": data_window(proto), "exam": lock_settings(proto)[1],
+           "split": "dev", "report_only": True, "markets": {}, "overall": None}
+    try:
+        pnl = pd.concat(series, axis=1) if series else pd.DataFrame()
+        pnl.index.name = "day"
+        pnl.to_csv(RESULTS / "grid_daily.csv")
+    except Exception as e:  # noqa: BLE001  the report must never break the grid
+        pnl = pd.DataFrame()
+        out["daily_error"] = f"{type(e).__name__}: {e}"
+    allow = lock_settings(proto)[1]   # same opt-in as the bars, so --exam runs stay consistent
+    tried = _dev_trials()   # 2026-12-21: earlier runs and protocol variants count too, so DSR's N isn't just this grid
+
+    def one(cols, n_trials):
+        try:
+            from .overfit import overfit_report   # inside the try: even a broken vendor copy can't stop the grid
+            return overfit_report(pnl[cols], allow_locked=allow, n_trials=n_trials)
+        except Exception as e:  # noqa: BLE001
+            return {"error": f"{type(e).__name__}: {e}"}
+
+    for mkt in proto["data"]["instruments"]:
+        rep = one([c for c in pnl.columns if c.split("|", 1)[0] == mkt], tried.get(mkt, 0))
+        out["markets"][mkt] = rep
+        print(_overfit_line(mkt, rep))
+    out["overall"] = one(list(pnl.columns), sum(tried.values()))
+    out["dsr_n_trials_note"] = ("lower bound: distinct dev (protocol, market, timeframe, params) rows in trials.csv; "
+                                "variants tried outside propbot are not counted")
+    (RESULTS / "grid_overfit.json").write_text(json.dumps(out, indent=2, default=_jsonable))
+    return out
+
+
+def _dev_trials() -> dict:
+    """Distinct dev variants ever logged in trials.csv, per market. Reruns of the same variant count once."""
+    path = RESULTS / "trials.csv"
+    if not path.exists():
+        return {}
+    try:
+        t = pd.read_csv(path, usecols=["protocol", "split", "instrument", "timeframe", "params"], dtype=str)
+    except Exception:  # noqa: BLE001  a bad log only loses the extra deflation; N falls back to this grid
+        return {}
+    t = t[t["split"] == "dev"].drop_duplicates()
+    return {str(k): int(v) for k, v in t.groupby("instrument").size().items()}
+
+
+def _jsonable(x):
+    return x.item() if hasattr(x, "item") else str(x)
+
+
+def _overfit_line(mkt: str, rep: dict) -> str:
+    if "error" in rep:
+        return f"{mkt} overfit report (report only): error {rep['error']}"
+
+    def n(x):
+        return "n/a" if x is None else f"{x:.3f}"
+    return (f"{mkt} overfit report (report only): {rep.get('n_variants')} variants x {rep.get('n_days')} days, "
+            f"PBO {n(rep.get('pbo'))}, DSR {n(rep.get('dsr_best'))} (N >= {rep.get('dsr_n_trials')}), "
+            f"SPA p {n(rep.get('spa_p'))}, "
+            f"MinTRL {n(rep.get('min_trl_days'))} days")
 
 
 def _access_log(split: str, proto: dict, params: dict, market: str) -> int:
