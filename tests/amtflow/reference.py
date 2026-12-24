@@ -113,7 +113,11 @@ def fill(tape, lv, o, cfg, end_flat_ns):
     hoped = o.candle_poc if resting else ask + 1 if long else bid - 1
     if resting and ((long and ask <= hoped) or (not long and bid >= hoped)):
         return "candle POC is not a retrace"
-    stop = behind if e["stop_mode"] != "fixed" else hoped - e["stop_fixed_ticks"] if long else hoped + e["stop_fixed_ticks"]
+    room = e["stop_fixed_ticks"]
+    if e["stop_mode"] == "volatility":
+        spans = [max(p) - min(p) for k in range(14) if (p := [t[1] for t in trades if 60 * S * k < o.decision_ts - t[0] <= 60 * S * (k + 1)])]
+        room = max(1, round(e["stop_vol_mult"] * sum(spans) / len(spans))) if spans else 1
+    stop = behind if e["stop_mode"] == "structural" else hoped - room if long else hoped + room
     if (long and hoped <= stop) or (not long and hoped >= stop):
         return "already through stop"
     if not resting and ((long and bid <= stop) or (not long and ask >= stop)):

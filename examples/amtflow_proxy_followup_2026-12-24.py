@@ -1,14 +1,15 @@
 """Two follow-up questions on the bar stand-in, asked after its one look. Descriptive only: nothing is tuned or re-judged.
 
 1. What share of the planned risk do costs eat, and what is left before costs?
-2. How much history does each confirmation need before it can be judged at all? The stand-in's failed-extension signals
-   (NQ, prior-day high/low) are thinned at random to each filter's pass rate on the one real NQ day. The minimum sample
-   comes from config/evaluation.toml.
+2. Can each confirmation reach the minimum sample at all? The stand-in's failed-extension signals (NQ, prior-day high/low) are
+   thinned at random to each filter's pass rate on the one real NQ day, and multiplied by the days the tick strategy may trade in each
+   fixed part of the calendar. The parts and the minimum come from config/evaluation.toml.
 
 Run:  python examples/amtflow_proxy_followup_2026-12-24.py <folder with 2015.parquet ... 2024.parquet>
 """
 import json
 import sys
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -17,10 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from amtflow import bar_proxy as bp  # noqa: E402
 from amtflow import calendar as cal  # noqa: E402
-from amtflow import config  # noqa: E402
+from amtflow import config, stats  # noqa: E402
 
 NQ, EV, LIMIT = config.instrument("NQ"), config.evaluation(), config.load()["limits"]
-SHARE = {"development": .6, "final": .2}                # of the sessions 2021 to 2024, see [split] in config/evaluation.toml
+DAYS = {k: len(v) for k, v in stats.split_days([str(d) for d in cal.sessions(EV["split"]["development_from"], date(2024, 12, 31))
+                                                if cal.baseline_eligible(d)[0]], EV).items()}
 RATES = json.loads((ROOT / "docs/amtflow/selectivity-2026-12-24.json").read_text())["NQU6_2026-08-24.npz"]["pass_rate_given_price"]
 
 days = bp.load_days(sys.argv[1])
@@ -46,12 +48,10 @@ for d in sorted(days):
 
 risk, gross = np.array(risk), np.array(gross)
 se = gross.std(ddof=1) / len(gross) ** .5
-per_year = len(signals) / len({d.year for d in days})
-need = max(EV["minimum"]["trades_final"] / SHARE["final"], EV["minimum"]["trades_development"] / SHARE["development"])
 out = {"trades": len(gross), "planned_risk_ticks": np.quantile(risk[:, 0], [.25, .5, .75]).tolist(),
        "cost_in_r": {"median": round(float(np.median(risk[:, 1])), 3), "mean": round(float(risk[:, 1].mean()), 3)},
        "mean_r_before_costs": [round(float(x), 3) for x in (gross.mean(), gross.mean() - 1.96 * se, gross.mean() + 1.96 * se)],
-       "eligible_days_per_year": round(per_year), "trades_needed_in_total": need, "history": {}}
+       "days_to_2024": DAYS, "trades_needed": {"development": EV["minimum"]["trades_development"], "final": EV["minimum"]["trades_final"]}, "history": {}}
 rng = np.random.default_rng(1)
 for name, rate in RATES.items():
     runs, taken = 1 if rate >= 1 else 40 if rate > .01 else 400, 0
@@ -63,6 +63,5 @@ for name, rate in RATES.items():
                     busy, n, lost = end, n + 1, lost + loss
             taken += n
     a_day = taken / runs / len(signals)
-    out["history"][name] = {"kept": round(rate, 4), "trades_per_day": round(a_day, 4), "years_needed": round(need / a_day / per_year, 1),
-                            "final_trades_from_2021_2024": round(a_day * 4 * per_year * SHARE["final"])}
+    out["history"][name] = {"kept": round(rate, 4), "trades_per_day": round(a_day, 4), **{f"{p}_trades": round(a_day * n) for p, n in DAYS.items()}}
 print(json.dumps(out, indent=1))

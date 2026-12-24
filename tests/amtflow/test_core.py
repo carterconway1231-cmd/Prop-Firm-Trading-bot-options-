@@ -1,3 +1,4 @@
+import dataclasses
 import hashlib
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -20,8 +21,9 @@ def test_baseline_is_frozen():
 def test_judging_rules_and_switches_are_frozen():
     """Changing these after a result has been seen would be moving the goalposts. If one must change, say so in the journal."""
     pin = lambda name: hashlib.sha256(read(DIR / name)).hexdigest()[:16]
-    assert {n: pin(n) for n in ("evaluation.toml", "options.toml", "instruments.toml")} == {
-        "evaluation.toml": "7324091295c7bdef", "options.toml": "391b54daa90184af", "instruments.toml": "fb567ce230a5d632"}
+    assert {n: pin(n) for n in ("evaluation.toml", "options.toml", "instruments.toml", "forward.toml")} == {
+        "evaluation.toml": "7324091295c7bdef", "options.toml": "391b54daa90184af", "instruments.toml": "fb567ce230a5d632",
+        "forward.toml": "39da7f2e991794cb"}
 
 
 def test_fingerprint_covers_everything_that_can_change_a_result(tmp_path, monkeypatch):
@@ -42,6 +44,8 @@ def test_fingerprint_covers_everything_that_can_change_a_result(tmp_path, monkey
         seen.append(mark())
     seen.append(config.fingerprint.__wrapped__(raw + b"#"))
     assert len(set(seen)) == len(seen)
+    (root / "config" / "my-limits.toml").write_text("max_contracts = 1\n")                 # account limits change no result
+    assert config.fingerprint.__wrapped__(raw + b"#") == seen[-1]
 
 
 def test_a_windows_checkout_has_the_same_hashes(tmp_path):
@@ -95,6 +99,37 @@ def test_profile_refuses_bad_sessions():
     with pytest.raises(DataError):
         profile.levels(t)
     assert not validate(synthetic.session(date(2023, 11, 24)))["ok_profile"]      # half day
+
+
+def test_a_tape_with_wild_prints_wide_quotes_or_many_holes_is_refused():
+    """One print far off the market once turned an 11-tick stop into one of 2,011 ticks, and nothing complained."""
+    d, real = date(2023, 1, 9), lambda: dataclasses.replace(synthetic.session(date(2023, 1, 9)), synthetic=False)
+    t = real()
+    assert validate(t)["errors"] == validate(t)["warnings"] == [] and 0 < validate(t)["silent_share"] < .01
+    k = int(np.searchsorted(t.t_ts, cal.ns(d, "11:00")))
+    for off, bad in ((90, False), (2000, True), (-2000, True)):
+        t = real()
+        t.t_px[k] += off
+        assert (validate(t)["errors"] == ["1 trades more than 100 ticks away from the quotes just before and after"]) == bad == (not validate(t)["ok_profile"])
+    t = real()                                                          # a sweep: the quote follows a moment later, so this is a real trade
+    i = int(np.searchsorted(t.q_ts, t.t_ts[k], "right"))
+    t.t_px[k:] += 2000
+    t.q_bid[i:] += 2000
+    t.q_ask[i:] += 2000
+    assert validate(t)["errors"] == []
+    t = real()
+    t.q_ask += 80
+    assert validate(t)["errors"] == ["bid and ask are 81 ticks apart half of the time"] and validate(t)["ok_profile"] and not validate(t)["ok_signals"]
+    for n, bad in ((4, False), (20, True)):                             # 20-second holes: 80 or 400 seconds of 23,400
+        t = real()
+        for x in range(n):
+            a = cal.ns(d, "10:00") + x * 900 * 10**9
+            for ts, names in (("t_ts", ("t_px", "t_sz", "t_side")), ("q_ts", ("q_bid", "q_ask"))):
+                keep = (getattr(t, ts) < a) | (getattr(t, ts) >= a + 20 * 10**9)
+                for f in (*names, ts):
+                    setattr(t, f, getattr(t, f)[keep])
+        v = validate(t)
+        assert any("no data for" in e for e in v["errors"]) == bad == (not v["ok_profile"])
 
 
 def test_ticks_and_lock():

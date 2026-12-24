@@ -4,11 +4,11 @@ Research and simulation for futures prop-firm accounts. Nothing here trades: no 
 
 - `topstep_sim/`: Topstep 50K Combine + XFA Monte Carlo simulator (README section, spec in `docs/topstep-50k-spec.md`).
 - `propbot/`: pre-registered research harness for an intraday futures strategy (PR #1, `propbot-research-harness`).
-- `docs/topstep-rules-2026-12-18/`: Topstep help-center copies the rules come from. When Topstep changes a rule,
-  fetch the page again into a new dated folder, update `topstep_sim/rules.py` with the file name in the comment, and
+- `docs/topstep-rules-2026-12-18/`: Topstep help-center copies the rules come from. When Topstep changes a rule, quote only the
+  changed lines with a link in a new dated folder, update `topstep_sim/rules.py` with the file name in the comment, and
   add or change the test that pins the rule.
 - `amtflow/`: Auction Market Theory / volume profile / order-flow research (NQ first). Read `docs/amtflow/JOURNAL.md` before any new
-  test and `docs/amtflow/SPEC.md` before touching a rule. Needs `requirements-research.txt`.
+  test and `docs/amtflow/SPEC.md` before touching a rule. Needs `requirements-research.txt` (it pulls in `requirements.txt`).
 - `docs/topstep-rules-2026-12-24/automation-rules.md`: what a bot may do at Topstep, in short quotes with links. This repo is public: no full page
   copies, no account details, no vault results. The manual playbook is in the vault (`Research/Prop firm/`).
 - Tests: `python -m pytest -q tests`. Run `tests/amtflow` and the rest side by side; each part takes about a minute.

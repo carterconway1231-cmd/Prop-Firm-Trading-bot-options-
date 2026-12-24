@@ -265,6 +265,38 @@ class SignalEngine:
         return o
 
 
+class Ear:
+    """Knows when the feed, or its trades, fell silent, and tells the signal engine. The loop and the observer share it.
+
+    Trades can stop while quotes keep coming. The two real days never paused longer than 4.9 (NQ) and 8.3 seconds (ES)."""
+
+    def __init__(self, engine: SignalEngine, heartbeat: int, quiet: int = 15 * 10 ** 9):
+        self.engine, self.hb, self.quiet = engine, heartbeat, quiet
+        self.heard = self.last_trade = engine.open      # so a feed that starts late counts as silent since the open
+        self.silences, self.untold = 0, False           # `untold`: a silence the engine does not know of yet
+
+    def hear(self, ts: int, trade: bool = False) -> None:
+        if ts < self.engine.open:
+            return
+        if ts - self.heard > self.hb or trade and ts - self.last_trade > self.quiet:
+            self.silences, self.untold = self.silences + 1, True
+        self.heard = ts
+        if trade:
+            self.last_trade = ts
+
+    def tell(self, opportunities: list[Opportunity]) -> None:
+        """Called after the engine, which first has to close the minutes that passed meanwhile."""
+        if self.untold:
+            self.engine.silence()
+            self.untold = False
+            for o in opportunities:
+                o.unsure = True
+
+    def doubts(self, o: Opportunity, now: int) -> bool:
+        """May something be missing behind this signal? A developing profile uses the whole day, so there one silence is enough."""
+        return o.unsure or bool(self.engine.dev and self.silences) or now - self.last_trade > self.quiet
+
+
 def run_tape(tape, levels: Levels, cfg: dict) -> list[Opportunity]:
     from . import calendar as cal
     e = SignalEngine(levels, cal.ns(tape.day, cfg["session"]["open"]), cal.ns(tape.day, cfg["session"]["close"]), cfg)

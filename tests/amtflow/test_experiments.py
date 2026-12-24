@@ -257,6 +257,23 @@ def test_all_21_are_listed_with_the_reasons_for_no_trade(result, ev):
         assert r["results"][k]["opportunities"] == chances == r["results"][k]["trades"] + sum(r["skipped"].get(k, {}).values())
 
 
+def test_every_filter_is_compared_with_the_price_rule(result, ev):
+    x, others = report.build(result, ev)["splits"]["development"], [*report.VARIATIONS[2:], *report.CANDIDATES]
+    dev = set(report.by_part(result, ev)["development"])
+    mine = [(t, next(o for o in d["opportunities"] if (o.decision_ts, o.level) == (t.decision_ts, t.level)))
+            for d in result["days"] if d["day"] in dev for t in d["trades"] if report.name(t) == "B/price"]
+    assert list(x["filters_vs_price"]) == others and len(mine) == x["results"]["B/price"]["trades"] > 20
+    for v, q in [("reward", x["reward_vs_price"]), *x["filters_vs_price"].items()]:
+        kept = [bool(o.signals.get(v) or o.extra.get(v)) for _, o in mine]
+        assert (q["kept"], q["rejected"]) == (sum(kept), len(mine) - sum(kept)) and q["rejected_losers"] == sum(t.r < 0 for (t, _), k in zip(mine, kept) if not k)
+    assert list(report.build({**result, "instrument": "ES"}, ev)["splits"]["development"]["filters_vs_price"]) == ["trapped", "exhaustion", *report.CANDIDATES]
+
+
+def test_drawdown_counts_every_trade_and_not_only_day_totals():
+    s = stats.summary([fake("2023-01-04", -3, n=1), fake("2023-01-04", 3, n=2)], ["2023-01-04"], 2, NQ, EV)
+    assert (s["max_drawdown"], s["max_drawdown_daily"]) == (300, 0)
+
+
 def fake(day, r, v="price", setup="B", n=0):
     return backtest.Trade("NQH3", day, setup, v, "VAH", -1, n, 0, 0, 0, 0, 0, 0, "stop", 20, 0, r * 100, r, 0, 0, False)
 
@@ -291,8 +308,9 @@ def test_small_samples_do_not_loosen_the_bar(looks):
     r = final(good | lucky)
     assert r["A/large_trade"]["expectancy_r"]["p"] < .001 and r["A/large_trade"]["verdict"].startswith("INCONCLUSIVE (sample")
     assert r["B/reward"]["verdict"] == "INCONCLUSIVE"
-    strong = final({"B/reward": lambda i: .5 + z[i]})
+    strong = final({k: lambda i: .5 + z[i] for k in ("B/reward", "B/reward_delta")})
     assert strong["B/reward"]["verdict"] == "PASS" and strong["B/price"]["verdict"].startswith("INCONCLUSIVE (sample")
+    assert strong["B/reward_delta"]["verdict"] == "NOT JUDGED (research candidate, outside the 21)"        # however good it looks
 
 
 def test_the_first_question_is_judged_on_the_open_days(looks):
@@ -372,6 +390,7 @@ def test_sensitivity_uses_development_days_only(tmp_path, monkeypatch):
     assert used == {str(t.day) for t in d[1:4]} and r["days"] == 3
     assert set(r["configs"]) == {"baseline"} | {f.stem for f in (config.DIR / "experiments").glob("*.toml")}
     assert r["configs"]["baseline"]
+    assert "overnight" in r["no_result"]["overnight"] and "baseline" not in r["no_result"]                 # no silent hole: it says what is missing
 
 
 class T:

@@ -75,7 +75,7 @@ class RiskEngine:
         return max(0, min(math.floor(self.budget() / stressed_loss(stop_ticks, tick_value, fee_rt)), self.lim.max_contracts))
 
     def check(self, now: int, symbol: str, contracts: int, loss: float) -> str:
-        """An empty string means allowed; otherwise the reason it is refused. `loss`: what the whole order may lose at its stop, slippage and a gap included.
+        """An empty string means allowed; otherwise the reason it is refused. `loss`: what the whole order may lose, see `stressed_loss`.
 
         One position or order at a time across all listed markets, so opposing or stacked correlated exposure
         (NQ against ES, or NQ with MNQ) cannot arise."""
@@ -95,8 +95,6 @@ class RiskEngine:
             return "daily entries"
         if s.losses >= self.lim.max_losses_per_day:
             return "daily losses"
-        if s.streak >= self.lim.max_consecutive_losses:
-            return "consecutive losses"
         if self.budget() <= 0:
             return "no risk budget left"
         if type(contracts) is not int or not 0 < contracts <= self.lim.max_contracts:
@@ -120,6 +118,8 @@ class RiskEngine:
         s.streak = s.streak + 1 if pnl < 0 else 0
         if s.balance <= self.floor:
             self.kill("drawdown floor reached")
+        elif s.streak >= self.lim.max_consecutive_losses:
+            self.kill("consecutive losses")
         elif s.day_pnl <= -self.lim.max_daily_loss:
             self.kill(DAILY)
 

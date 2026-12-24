@@ -9,6 +9,7 @@ from pathlib import Path
 
 DIR = Path(__file__).parent / "config"
 BASELINE = DIR / "baseline.toml"
+COUNTS = ("baseline.toml", "evaluation.toml", "events.csv", "instruments.toml", "options.toml")      # a file of account limits next to them changes no result
 
 
 @dataclass(frozen=True)
@@ -52,13 +53,17 @@ def load(path: str | Path = BASELINE) -> dict:
 def fingerprint(raw: bytes) -> str:
     """One hash over everything that can change a result: this configuration, the judging criteria, fees, events and the code."""
     h, root = hashlib.sha256(raw), Path(__file__).parent
-    for f in sorted([*DIR.glob("*.toml"), DIR / "events.csv", *root.rglob("*.py")], key=lambda f: f.relative_to(root).as_posix()):
+    for f in sorted([*(DIR / x for x in COUNTS), *root.rglob("*.py")], key=lambda f: f.relative_to(root).as_posix()):
         h.update(f.relative_to(root).as_posix().encode() + read(f))
     return h.hexdigest()
 
 
 def evaluation() -> dict:
     return tomllib.loads((DIR / "evaluation.toml").read_text())
+
+
+def forward() -> dict:
+    return tomllib.loads((DIR / "forward.toml").read_text())
 
 
 def instruments() -> dict:

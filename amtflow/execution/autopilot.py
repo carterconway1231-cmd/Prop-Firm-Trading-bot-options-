@@ -6,19 +6,20 @@ trades with the backtester's rules: a replay must give exactly the trades of the
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 
 from .. import calendar as cal
 from ..backtest import plan
-from ..config import Instrument, evaluation, instrument
+from ..config import Instrument, instrument
 from ..orderflow import MIN
 from ..profile import Levels, levels
-from ..report import look, mark
+from ..report import is_sealed, look, mark
 from ..risk import AccountLimits, RiskEngine
-from ..signals import CANDIDATES, NQ_SIZES, SETUPS, VARIATIONS, SignalEngine
-from ..stats import part
+from ..signals import CANDIDATES, NQ_SIZES, SETUPS, VARIATIONS, Ear, SignalEngine
 from ..tape import DataError, Tape, check_lock, validate
-from .adapters import MS, PaperExchange
+from .adapters import MS, PaperExchange, SimAdapter
 from .journal import Journal
 from .oms import OrderManager
 
@@ -41,10 +42,7 @@ class Autopilot:
         self.flat, self.hold = cal.ns(day, cfg["session"]["flatten"]), e["time_exit_minutes"] * MIN
         oms.risk.hours = (self.engine.open, self.flat)
         self.q: tuple[int, int, int] | None = None
-        # Trades can stop while quotes keep coming. The two real days never paused longer than 4.9 (NQ) and 8.3 seconds (ES).
-        self.quiet = int(trade_silence_s * 1000) * MS
-        self.heard = self.last_trade = self.engine.open         # so a feed that starts late counts as silent since the open
-        self.silences, self.untold = 0, False                   # of the feed or of its trades; one the signal engine does not know of yet
+        self.ear = Ear(self.engine, oms.hb, int(trade_silence_s * 1000) * MS)
         self.log: list[tuple[int, str]] = []
 
     def catch_up(self, trades, quotes=()) -> None:
@@ -54,37 +52,20 @@ class Autopilot:
         because nothing proves that the feed was alive."""
         for r in sorted([*((t,) for t in quotes), *trades], key=lambda r: r[0]):    # quotes before trades at one instant, as in `replay`
             trade = len(r) > 1
-            self._hear(r[0], trade)
-            self._after_silence(self.engine.on_trade(*r) if trade else self.engine.on_clock(r[0]))
-
-    def _hear(self, ts: int, trade: bool = False) -> None:
-        if ts < self.engine.open:
-            return
-        if ts - self.heard > self.m.hb or trade and ts - self.last_trade > self.quiet:
-            self.silences, self.untold = self.silences + 1, True
-        self.heard = ts
-        if trade:
-            self.last_trade = ts
-
-    def _after_silence(self, opportunities) -> None:
-        """Called after the engine, which first has to close the minutes that passed meanwhile."""
-        if self.untold:
-            self.engine.silence()
-            self.untold = False
-            for o in opportunities:
-                o.unsure = True
+            self.ear.hear(r[0], trade)
+            self.ear.tell(self.engine.on_trade(*r) if trade else self.engine.on_clock(r[0]))
 
     def due(self) -> int | None:
         """When the open trade reaches its time limit."""
         return self.m.entry_ts + self.hold if self.m.state == "OPEN" else None
 
     def on_quote(self, ts: int, bid: int, ask: int) -> None:
-        self._hear(ts)
+        self.ear.hear(ts)
         self.q = (ts, bid, ask)
         self.m.on_quote(ts, bid, ask)
 
     def on_trade(self, ts: int, px: int, sz: int, side: int) -> None:
-        self._hear(ts, trade=True)
+        self.ear.hear(ts, trade=True)
         self.m.on_data(ts)
         self._act(self.engine.on_trade(ts, px, sz, side), ts)
 
@@ -99,7 +80,7 @@ class Autopilot:
         self._act(self.engine.on_clock(now), now)
 
     def _act(self, opportunities, now: int) -> None:
-        self._after_silence(opportunities)
+        self.ear.tell(opportunities)
         setup, variation = self.want
         for o in opportunities:
             if o.setup == setup and (o.signals.get(variation) or o.extra.get(variation)):
@@ -111,7 +92,7 @@ class Autopilot:
             return "ambiguous"
         if now - o.decision_ts > x["max_quote_age_ms"] * MS:
             return "signal too old"
-        if o.unsure or self.engine.dev and self.silences or now - self.last_trade > self.quiet:        # a developing profile uses the whole day
+        if self.ear.doubts(o, now):
             return "the feed was silent, so this signal may be wrong"
         if self.q is None:
             return "stale quote"
@@ -177,6 +158,33 @@ def replay(tape: Tape, pilot: Autopilot, ex: PaperExchange, start: int = 0, stop
     tick(stop)
 
 
+ACCOUNT = ("starting_balance", "trailing_drawdown", "drawdown_locks_at")
+
+
+def _manager(journal: str, limits: AccountLimits, ex: SimAdapter, symbol: str, ins: Instrument) -> OrderManager:
+    """The order manager with the memory of this journal. A journal belongs to one account and counts its profit and loss itself."""
+    m = OrderManager(RiskEngine(limits), Journal(journal), ex, symbol=symbol, ins=ins)
+    was = next((e for e in m.j.read() if e["kind"] == "account"), {})
+    for k in was.keys() & set(ACCOUNT):
+        if was[k] != getattr(limits, k):
+            raise DataError(f"this journal was started with {k} = {was[k]}, not {getattr(limits, k)}: keep the numbers of day one")
+    if m.active:
+        raise DataError("an earlier run stopped in the middle of a trade and its simulated exchange is gone: replay all days into a new journal")
+    return m
+
+
+def by_hand(journal: str, limits: AccountLimits, what: str, note: str) -> dict:
+    """A person presses the kill switch ("halt") or clears it ("reset") between two runs.
+
+    Stamped right after the journal's last line. With the present time, the journal would refuse every recorded day from then on."""
+    if not Path(journal).exists():
+        raise DataError(f"there is no journal {journal}")
+    m = _manager(journal, limits, SimAdapter(), "", instrument("NQ"))           # nothing is open, so the market does not matter
+    now = m.j.read()[-1]["ts"] + 1
+    m.halt(now, f"by hand: {note}") if what == "halt" else m.manual_reset(now, note)
+    return {"state": m.state, "kill_switch": m.risk.st.killed, "balance": round(m.risk.st.balance, 2)}
+
+
 def run_day(prev: Tape, cur: Tape, cfg: dict, limits: AccountLimits, journal: str, setup: str = "B", variation: str = "reward",
             exam: bool = False, no_trade=(), final: bool = False) -> dict:
     """One recorded session, start to finish. The journal carries balance and limits over to the next day's run.
@@ -185,23 +193,23 @@ def run_day(prev: Tape, cur: Tape, cfg: dict, limits: AccountLimits, journal: st
     `final`: a day from the sealed part of the calendar may be shown; the look is logged."""
     for t in (prev, cur):
         check_lock(t.day, exam, t.symbol)
-    sealed = part(str(cur.day), evaluation()) == "final" and not cur.synthetic
-    if sealed and not final:
-        raise DataError(f"{cur.day} is one of the sealed days")
+    sealed = not cur.synthetic and is_sealed(str(cur.day), final)
     windows = [(*(cal.ns(cur.day, x) for x in w.split("-")), w) for w in no_trade]
-    if any(a >= b for a, b, _ in windows):
-        raise ValueError(f"a news window must end after it starts, on a 24-hour clock: {list(no_trade)}")
+    first, last = (cal.ns(cur.day, cfg["session"][k]) for k in ("open", "flatten"))
+    if any(a >= b or b <= first or a >= last for a, b, _ in windows):
+        raise ValueError(f"a news window must end after it starts and touch the trading hours, on a 24-hour clock: {list(no_trade)}")
     ok, why = cal.baseline_eligible(cur.day)
     if not ok or prev.day != cal.step(cur.day, -1) or prev.symbol != cur.symbol or {prev.kind, cur.kind} != {"rth"} \
             or prev.synthetic != cur.synthetic or not validate(cur)["ok_signals"]:
         raise DataError(why if not ok else "needs the complete session just before, same contract, and a clean tape")
     ins = instrument(cur.symbol[:-2])
     ex = PaperExchange(cfg, ins)
-    m = OrderManager(RiskEngine(limits), Journal(journal), ex, symbol=cur.symbol, ins=ins)
-    if old := m.j.read():
-        if old[-1]["ts"] >= cal.ns(cur.day, "00:00"):
-            raise DataError(f"this journal already reaches {cur.day}; replay a day into a fresh one")
-        m.new_day(cal.ns(cur.day, "09:29"))
+    m, midnight = _manager(journal, limits, ex, cur.symbol, ins), cal.ns(cur.day, "00:00")
+    if not (old := m.j.read()):
+        m.j.write("account", midnight - 1, **{k: getattr(limits, k) for k in ACCOUNT})
+    elif old[-1]["ts"] >= midnight:
+        raise DataError(f"this journal already reaches {cur.day}; replay a day into a fresh one")
+    m.new_day(cal.ns(cur.day, "09:29"))
     m.risk.blackouts = windows
     pilot = Autopilot(cur.day, levels(prev, cfg["profile"]["value_area_pct"]), cfg, ins, m, setup, variation)
     raw = [getattr(t, f).tobytes() for t in (prev, cur) for f in ("t_ts", "t_px", "t_sz", "t_side", "q_ts", "q_bid", "q_ask")]

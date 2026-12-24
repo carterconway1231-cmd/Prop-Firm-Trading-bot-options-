@@ -631,6 +631,27 @@ def test_a_win_ends_the_losing_streak():
     assert r.st.streak == 1
 
 
+def test_a_losing_streak_stops_the_loop_until_a_person_resets_it(tmp_path):
+    """It once refused every signal for good while the state still said FLAT and the kill switch looked empty."""
+    m = oms(tmp_path)
+    for i in range(LIM.max_consecutive_losses):
+        now = 100 * S + i * NEXT
+        assert (m.state, m.risk.st.killed) == ("FLAT", "")
+        m.risk.hours = (0, 9 * NEXT)
+        m.on_quote(now, 996, 997)
+        assert m.submit(now, {**SIG, "decision_ts": now}) == ""
+        m.a.fill(m.a.sent[-1])
+        m.reconcile(now + S)
+        m.a.flatten("NQH7")
+        m.closed(now + 2 * S, -10)
+        m.new_day(now + NEXT - S)
+    assert (m.state, m.risk.st.killed) == ("HALTED", "consecutive losses") and "HALTED" in m.submit(6 * NEXT, SIG)
+    looser = OrderManager(RiskEngine(dataclasses.replace(LIM, max_consecutive_losses=9)), Journal(tmp_path / "j.jsonl"), SimAdapter(), symbol="NQH7", ins=NQ)
+    assert (looser.state, looser.risk.st.killed) == ("HALTED", "consecutive losses")          # looser limits do not undo it
+    m.manual_reset(7 * NEXT, "looked at the losses")
+    assert (m.state, m.risk.st.streak, m.risk.st.killed) == ("FLAT", 0, "")
+
+
 def test_refusals():
     r = risk()
     assert r.check(1, "SPX", 1, 50) == "unknown market"
@@ -643,7 +664,7 @@ def test_refusals():
     assert r.check(1, "NQ", 1, 50) == "daily losses"
     r.new_day()
     r.closed(-1); r.new_day(); r.closed(-1); r.new_day()
-    assert r.check(1, "NQ", 1, 50) == "consecutive losses"
+    assert r.check(1, "NQ", 1, 50) == "kill switch: consecutive losses"
     r = risk()
     r.hours = (10, 20)
     assert [r.check(t, "NQ", 1, 50) for t in (9, 10, 19, 20)] == ["outside trading hours", "", "", "outside trading hours"]

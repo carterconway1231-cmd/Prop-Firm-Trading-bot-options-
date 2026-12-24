@@ -6,6 +6,9 @@ from statistics import mean, median
 
 import numpy as np
 
+from . import stats
+from .tape import DataError
+
 MS = 1_000_000
 
 
@@ -22,6 +25,16 @@ class Score:
     move_ticks: float | None = None
 
 
+@dataclass
+class Move:
+    """One scored signal of the forward test, in the shape the statistics expect of a trade: `r` is the move in ticks."""
+    day: str
+    decision_ts: int
+    level: int
+    r: float
+    reward: bool
+
+
 class MidpointScorer:
     """Feed it every quote in time order. Works the same live and on replay."""
 
@@ -29,11 +42,14 @@ class MidpointScorer:
         self.o, self.max_spread = cfg["observer"], cfg["execution"]["max_spread_ticks"]
         self.open: list[Score] = []
         self.all: list[Score] = []
-        self.ambiguous = 0                                      # both edges fired against each other: not scored, but counted
+        # Not scored, but counted: both edges fired against each other, or the feed was silent shortly before. The loop trades neither.
+        self.ambiguous = self.after_silence = 0
 
-    def add(self, opp) -> None:
+    def add(self, opp, doubtful: bool = False) -> None:
         if opp.signals.get("price") and opp.ambiguous:
             self.ambiguous += 1
+        elif opp.signals.get("price") and doubtful:
+            self.after_silence += 1
         elif opp.signals.get("price"):
             s = Score(opp.decision_ts, opp.side, dict(opp.signals), opp.setup)
             self.open.append(s)
@@ -78,13 +94,45 @@ def compare(scores: list[Score], variation: str = "reward") -> dict:
     elif not cut:
         out["verdict"] = "identical selections: this session gives no evidence distinguishing the two"
     else:
-        out["verdict"] = "descriptive only until the pre-registered sample size is reached"
+        out["verdict"] = "one session proves nothing: `forward` judges the pooled days against config/forward.toml"
     return out
 
 
 def by_setup(scores: list[Score]) -> dict:
     """Price against Reward for each setup on its own. B is the priority strategy; mixing them would blur it."""
     return {s: compare([x for x in scores if x.setup == s]) for s in "BAC"}
+
+
+def pool(reports: list[dict], rule: dict, ev: dict) -> dict:
+    """The forward test over the saved files of many days. `rule` is config/forward.toml, written before the first live day.
+
+    The verdict uses the days up to the first one on which both minimums are met, so looking again later cannot change it."""
+    if len({r["day"] for r in reports}) < len(reports):
+        raise DataError("the same day is in there twice")
+    if {r["symbol"][:-2] for r in reports} - {rule["market"]} or len(versions := {r["fingerprint"] for r in reports}) > 1:
+        raise DataError(f"only {rule['market']} days seen by one and the same version of rules and program belong together; "
+                        "after an update run every day again with `observe --replay`")
+    usable, s, days = [r for r in sorted(reports, key=lambda r: r["day"]) if r["comparison"] is not None], [], set()
+    for r in usable:
+        if len(s) >= rule["min_signals"] and len(days) >= rule["min_days"]:
+            break
+        new = [Move(r["day"], x["decision_ts"], x["side"], x["move_ticks"], x["signals"]["reward"]) for x in r["scores"]
+               if x["setup"] == rule["setup"] and x["status"] == "scored"]
+        s, days = s + new, days | {t.day for t in new}
+    out = {"sessions": len(reports), "usable": len(usable), "signals": len(s), "days": len(days), "last_day": max(days, default=None), "rule": rule,
+           "fingerprint": "".join(versions)}
+    if not s:
+        return {**out, "verdict": "NOT STARTED: no scored signal yet"}
+    e = stats.cluster_mean(s, ev["criteria"]["bootstrap_paths"])
+    x = stats.incremental(s, {(t.decision_ts, t.level) for t in s if t.reward}, {**ev, "incremental": rule})
+    out |= {"move_ticks": {k: e[k] for k in ("mean", "lo", "hi")}, "smallest_provable_ticks": stats.detectable(e, 0.025),
+            "reward_vs_price": {k.replace("mean_r", "ticks"): v for k, v in x.items()} | {"note": x["note"].replace("trades", "signals")}}
+    if len(s) < rule["min_signals"] or len(days) < rule["min_days"]:
+        out["verdict"] = f"TOO EARLY: {len(s)} of {rule['min_signals']} signals on {len(days)} of {rule['min_days']} days. No average here is a result yet"
+    else:
+        out["verdict"] = ("price moved the expected way" if e["lo"] > 0 else "price moved the wrong way" if e["hi"] < 0 else "no clear direction") \
+            + ". This is a midpoint move, not profit"
+    return out
 
 
 def replay(tape, opps, cfg) -> list[Score]:

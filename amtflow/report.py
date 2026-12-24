@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import calendar, config, prop, stats
 from .backtest import run_files
-from .signals import NQ_SIZES, VARIATIONS
+from .signals import CANDIDATES, NQ_SIZES, VARIATIONS
 from .tape import DataError, Tape
 
 FAMILY = [f"{s}/{v}" for s in "ABC" for v in VARIATIONS]        # the 21 baseline combinations
@@ -44,21 +44,23 @@ def _split(res: list[dict], trades: list, ins, ev: dict) -> dict:
     rows, opp, skips = defaultdict(list), Counter(), defaultdict(Counter)
     for t in trades:
         rows[name(t)].append(t)
-    kept = set()
+    kept = {v: set() for v in (*VARIATIONS[1:], *CANDIDATES) if not untested(f"B/{v}", ins)}
     for d in res:
         for (setup, v, why), n in d["skips"].items():
             skips[f"{setup}/{v}"][why] += n
         for o in d["opportunities"]:
             opp.update(k for v, hit in {**o.signals, **o.extra}.items() if hit and not untested(k := f"{o.setup}/{v}", ins))
         # By attempt, not by moment: when deciding print by print, Reward may confirm an attempt a moment after Price did.
-        met = {(o.level, o.contact_ts) for o in d["opportunities"] if o.signals.get("reward")}
-        kept |= {(o.decision_ts, o.level) for o in d["opportunities"] if (o.level, o.contact_ts) in met}
+        for v in kept:
+            met = {(o.level, o.contact_ts) for o in d["opportunities"] if o.signals.get(v) or o.extra.get(v)}
+            kept[v] |= {(o.decision_ts, o.level) for o in d["opportunities"] if (o.level, o.contact_ts) in met}
     out = {k: stats.summary(rows[k], days, opp[k], ins, ev) for k in dict.fromkeys([*FAMILY, *sorted(rows)])}
     for s in out.values():
         if s["trades"]:
             s["detectable_r"] = stats.detectable(s["expectancy_r"], ev["criteria"]["alpha"] / len(FAMILY))
-    return {"days": len(days), "results": out,
-            "skipped": {k: dict(v) for k, v in sorted(skips.items())}, "reward_vs_price": stats.incremental(rows["B/price"], kept, ev)}
+    versus = {v: stats.incremental(rows["B/price"], k, ev) for v, k in kept.items()}
+    return {"days": len(days), "results": out, "skipped": {k: dict(v) for k, v in sorted(skips.items())},
+            "reward_vs_price": versus.pop("reward"), "filters_vs_price": versus}        # the second is description only, without any correction for so many looks
 
 
 def _first_question(res: dict, split: dict, parts: dict, trades: list, ins, ev: dict) -> dict:
@@ -112,8 +114,8 @@ def build(res: dict, ev: dict, final: bool = False, prop_paths: int = 0) -> dict
             if untested(k, ins):
                 s["verdict"] = "NOT TESTED (its 10 or 40 lots are NQ numbers)"
             elif k not in FAMILY:
-                s["verdict"] += " (research candidate, outside the 21)"
-            if earlier:
+                s["verdict"] = "NOT JUDGED (research candidate, outside the 21)"
+            elif earlier:
                 s["verdict"] = f"NOT INDEPENDENT: {len(earlier)} earlier look(s) at these days"
     tags = {d["day"]: d["tags"] for d in seen}
     by = defaultdict(list)
@@ -133,6 +135,14 @@ def build(res: dict, ev: dict, final: bool = False, prop_paths: int = 0) -> dict
 
 def _seen(t) -> tuple:
     return t.day, t.decision_ts, name(t), t.entry, t.exit, t.net
+
+
+def is_sealed(day: str, final: bool) -> bool:
+    """Whether a recorded day lies in the sealed part of the calendar. Refused unless it is opened on purpose."""
+    sealed = stats.part(day, config.evaluation()) == "final"
+    if sealed and not final:
+        raise DataError(f"{day} is one of the sealed days; --final opens it and logs the look")
+    return sealed
 
 
 def mark(*what) -> str:
@@ -164,14 +174,16 @@ def experiments(paths, symbol: str, ev: dict, exam: bool = False, workers: int =
     """Parameter sensitivity: every one-change configuration next to the baseline, on development days only."""
     paths, ins = list(paths), config.instrument(symbol)
     days = sorted(str(d) for d, s, kind in map(Tape.peek, paths) if s[:-2] == symbol and kind == "rth")[1:]
-    dev, out, fake = stats.split_days(days, ev)["development"], {}, False
+    dev, out, empty, fake = stats.split_days(days, ev)["development"], {}, {}, False
     for f in [config.BASELINE, *sorted((config.DIR / "experiments").glob("*.toml"))]:
         res = run_files(paths, config.load(f), ins, exam, workers, only=set(dev))
         fake |= made_up(res["days"])
         s = _split(res["days"], [t for d in res["days"] for t in d["trades"]], ins, ev)["results"]
         out[f.stem] = {k: {"trades": v["trades"], "net": v["net"], **{q: v["expectancy_r"][q] for q in ("mean", "lo", "hi")}}
                        for k, v in s.items() if v["trades"]}
-    return {"split": "development only", "days": len(dev), "instrument": symbol, "synthetic": fake, "configs": out}
+        if not out[f.stem]:
+            empty[f.stem] = "; ".join(why for why, _ in Counter(why for _, why in res["excluded"]).most_common(1)) or "no trades"
+    return {"split": "development only", "days": len(dev), "instrument": symbol, "synthetic": fake, "no_result": empty, "configs": out}
 
 
 def export_topstep(trades, path: str, ins) -> None:

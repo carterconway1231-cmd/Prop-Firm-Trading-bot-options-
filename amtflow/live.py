@@ -8,6 +8,7 @@ A feed bridge on Carter's own device writes these lines; see docs/amtflow/OPERAT
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 
@@ -15,10 +16,20 @@ import numpy as np
 
 from . import calendar as cal
 from .config import instrument
-from .observer import MidpointScorer, by_setup
+from .observer import MS, MidpointScorer, by_setup
+from .orderflow import MIN
 from .profile import Levels, levels
-from .signals import SignalEngine
+from .signals import Ear, SignalEngine
 from .tape import DataError, Tape, validate
+
+
+def events(t: Tape):
+    """The event lines of a tape that `observe --tape` kept, for running a day again with a newer program. Exchange times are not in it."""
+    n, ts = len(t.q_ts), np.concatenate([t.q_ts, t.t_ts])
+    for i in np.argsort(ts, kind="stable").tolist():            # quotes before trades at one instant
+        e = {"ts": int(ts[i]), "rx": int(ts[i])}
+        yield {"k": "q", **e, "bid": int(t.q_bid[i]), "ask": int(t.q_ask[i])} if i < n else \
+            {"k": "t", **e, "px": int(t.t_px[i - n]), "sz": int(t.t_sz[i - n]), "side": int(t.t_side[i - n])}
 
 
 class LevelStore:
@@ -60,6 +71,7 @@ class Observer:
             self.engine, self.mode = SignalEngine(store.for_session(symbol, day), self.o, self.c, cfg), "observing"
         except DataError as e:
             self.engine, self.mode = None, f"collecting only ({e})"
+        self.ear = Ear(self.engine, cfg["execution"]["max_quote_age_ms"] * MS) if self.engine else None
         self.last_rx = 0
 
     def on_event(self, e: dict) -> list:
@@ -67,7 +79,10 @@ class Observer:
         if rx < self.last_rx:
             raise DataError("events must arrive in receive order")
         self.last_rx = rx
-        new = self.on_clock(rx)
+        new = self.on_clock(rx - rx % MIN)                      # a minute ends on time, also when the next event comes late
+        if self.ear:
+            self.ear.hear(rx, trade=e["k"] == "t")
+            self.ear.tell(())
         if self.o <= rx < self.c:
             self.lag.append(rx - e["ts"])
             if e["k"] == "t":
@@ -82,15 +97,17 @@ class Observer:
     def on_clock(self, now: int) -> list:
         new = self.engine.on_clock(now) if self.engine else []
         for o in new:
-            self.scorer.add(o)
+            self.scorer.add(o, self.ear.doubts(o, now))
         return new
 
-    def finish(self) -> dict:
-        """Close the session: score it, validate it, and store its profile only if it was complete."""
+    def finish(self, tape_file: str | None = None) -> dict:
+        """Close the session: score it, validate it, and store its profile only if it was complete. `tape_file` keeps the raw events too."""
         self.on_clock(self.c)
         self.scorer.finish()
         t, q = (np.array(x, np.int64).reshape(-1, w) for x, w in ((self.trades, 4), (self.quotes, 3)))
         tape = Tape(self.symbol, self.day, *t.T, *q.T, source="live observer")
+        if tape_file:
+            tape.save(tape_file)
         check, saved = validate(tape), ""
         if check["ok_profile"]:
             try:
@@ -99,10 +116,11 @@ class Observer:
             except FileExistsError:
                 saved = "already stored, left unchanged"
         lag = np.array(self.lag) / 1e6
-        return {"day": str(self.day), "symbol": self.symbol, "mode": self.mode, "data": check, "profile": saved,
+        return {"day": str(self.day), "symbol": self.symbol, "fingerprint": self.cfg["meta"]["fingerprint"], "mode": self.mode, "data": check, "profile": saved,
                 "feed_latency_ms": {"median": float(np.median(lag)), "p99": float(np.quantile(lag, .99))} if len(lag) else None,
                 "opportunities": [o.to_dict() for o in self.engine.opportunities] if self.engine else [],
                 "excluded": "" if check["ok_signals"] else "the session is not usable: " + "; ".join(check["errors"]),
-                "comparison": by_setup(self.scorer.all) if self.engine and check["ok_signals"] else None, "ambiguous": self.scorer.ambiguous,
+                "comparison": by_setup(self.scorer.all) if self.engine and check["ok_signals"] else None,
+                "scores": [asdict(s) for s in self.scorer.all], "ambiguous": self.scorer.ambiguous, "after_silence": self.scorer.after_silence,
                 "thresholds_calibrated": instrument(self.symbol[:-2]).calibrated,       # the 10 and 40 lots are NQ numbers
                 "note": "midpoint moves, not trading profit"}

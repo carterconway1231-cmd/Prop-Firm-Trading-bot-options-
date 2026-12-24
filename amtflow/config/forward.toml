@@ -1,0 +1,8 @@
+# The forward test on live data. Fixed on 2026-12-24, before the first live day was collected. Do not change it afterwards.
+# Judged once, on all signals up to the first day on which both minimums are met. Later days never change that verdict.
+market = "NQ"
+setup = "B"                 # failed extension, the priority setup
+min_signals = 300           # scored Price signals. A 60-second NQ move varied by about 32 ticks in 2021-2024 (one-minute bars), so 300
+                            # prove an average move of about 5 ticks in 8 of 10 cases. A round turn costs about 4 ticks.
+min_days = 100              # days with at least one scored signal
+min_each = 50               # signals Reward kept and signals it removed, before the two groups are compared

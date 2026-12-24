@@ -2,14 +2,22 @@ import io
 import json
 from datetime import date
 
+import numpy as np
 import pytest
 
 from amtflow import __main__ as cli
+from amtflow import calendar as cal
 from amtflow import config, live, observer, profile, synthetic
+from amtflow.execution.adapters import PaperExchange
+from amtflow.execution.autopilot import Autopilot, replay
+from amtflow.execution.journal import Journal
+from amtflow.execution.oms import OrderManager
+from amtflow.report import FAMILY
+from amtflow.risk import AccountLimits, RiskEngine
 from amtflow.signals import Opportunity, candidates, run_tape
-from amtflow.tape import DataError, LockedDataError
+from amtflow.tape import DataError, LockedDataError, Tape
 
-CFG = config.load()
+CFG, NQ = config.load(), config.instrument("NQ")
 
 
 def events(t, lag=3_000_000):
@@ -40,13 +48,78 @@ def test_observer_collects_then_observes_and_equals_replay(two, tmp_path):
         second.on_event(e)
     r = second.finish()
     opps = run_tape(b, profile.levels(a), CFG)
-    assert opps and r["opportunities"] == [o.to_dict() for o in opps]
-    scores = observer.replay(b, opps, CFG)
+    assert opps and [{**o, "unsure": False} for o in r["opportunities"]] == [o.to_dict() for o in opps]
+    heard = [o for o, seen in zip(opps, r["opportunities"]) if not seen["unsure"]]       # made-up feeds pause for up to 3 seconds
+    scores = observer.replay(b, heard, CFG)
     assert r["comparison"] == {s: observer.compare([x for x in scores if x.setup == s]) for s in "BAC"}
-    fired = [o for o in opps if o.signals["price"]]
+    assert [(s["decision_ts"], s["move_ticks"], s["status"]) for s in r["scores"]] == [(s.decision_ts, s.move_ticks, s.status) for s in scores]
+    assert r["after_silence"] == sum(o.signals["price"] and not o.ambiguous for o in opps) - len(scores)
+    fired = [o for o in heard if o.signals["price"]]
     assert sum(c["price_all"]["signals"] for c in r["comparison"].values()) == len(fired) - r["ambiguous"] > 0
     assert r["comparison"]["B"]["price_all"]["signals"] == sum(o.setup == "B" for o in fired) - r["ambiguous"]
     assert r["thresholds_calibrated"] and r["excluded"] == ""
+
+
+def test_the_observer_doubts_what_the_loop_refuses(two, tmp_path):
+    """Both must know the same silences, or the forward test would score signals that the loop never trades."""
+    a, b = two
+    late = [o.decision_ts for o in run_tape(b, profile.levels(a), CFG) if o.setup == "B" and o.signals["price"] and not o.ambiguous]
+    holes = np.r_[np.random.default_rng(5).integers(b.t_ts[0], b.t_ts[-1], 60), late]           # some start right after a signal: that one is still good
+    keep = lambda ts: ~((ts[:, None] >= holes) & (ts[:, None] < holes + 20 * 10**9)).any(1)
+    t, q = keep(b.t_ts), keep(b.q_ts)
+    c = Tape(b.symbol, b.day, b.t_ts[t], b.t_px[t], b.t_sz[t], b.t_side[t], b.q_ts[q], b.q_bid[q], b.q_ask[q], synthetic=True)
+    ex = PaperExchange(CFG, NQ)
+    lim = AccountLimits(max_loss_per_trade=1e6, max_daily_loss=1e6, max_contracts=1, starting_balance=1e7, trailing_drawdown=1e6, max_consecutive_losses=99)
+    m = OrderManager(RiskEngine(lim), Journal(tmp_path / "j"), ex, symbol=c.symbol, ins=NQ)
+    pilot = Autopilot(c.day, profile.levels(a), CFG, NQ, m, "B", "price")
+    replay(c, pilot, ex)
+    store = live.LevelStore(tmp_path / "s")
+    store.save(profile.levels(a))
+    ob = live.Observer(c.symbol, c.day, CFG, store)
+    for e in events(c, 0):
+        ob.on_event(e)
+    r = ob.finish()
+    mine = [o for o in r["opportunities"] if o["setup"] == "B" and o["signals"]["price"] and not o["ambiguous"]]
+    refused = {ts for ts, why in pilot.log if "silent" in why}
+    scored = {s["decision_ts"] for s in r["scores"] if s["setup"] == "B"}
+    assert refused and {o["decision_ts"] for o in mine} - scored == refused and r["after_silence"] >= len(refused) and set(late) & scored
+    assert r["comparison"] is None and "no data for" in r["excluded"] and r["profile"] == ""            # 5% of the day is missing
+
+
+def forward_day(day, moves, setup="B", **more):
+    """One saved observer file: `moves` are (60-second move in ticks, kept by Reward)."""
+    return {"day": str(day), "symbol": "NQH7", "fingerprint": "x", "comparison": {}, "scores": [
+        {"decision_ts": i, "side": -1, "setup": setup, "status": "scored", "move_ticks": m, "signals": {"price": True, "reward": k}}
+        for i, (m, k) in enumerate(moves)], **more}
+
+
+def test_the_forward_test_is_judged_once():
+    from datetime import timedelta
+    rule, ev, d0 = {**config.forward(), "min_signals": 60, "min_days": 20, "min_each": 20}, config.evaluation(), date(2027, 1, 4)
+    ev = {**ev, "criteria": {**ev["criteria"], "bootstrap_paths": 2000}}
+    good = [forward_day(d0 + timedelta(i), [(9 + i % 3, True), (8 + i % 2, True), (-6 - i % 4, False)]) for i in range(20)]
+    go = lambda days: observer.pool(days, rule, ev)
+    r = go(good[:19])
+    assert r["verdict"].startswith("TOO EARLY: 57 of 60 signals on 19 of 20 days")
+    r = go(good)
+    assert r["verdict"].startswith("price moved the expected way") and (r["signals"], r["days"], r["last_day"]) == (60, 20, "2027-01-23")
+    x = r["reward_vs_price"]
+    assert (x["kept"], x["rejected"]) == (40, 20) and x["note"] == "the filter removes losing signals; the kept signals did better"
+    assert x["kept_ticks"] == pytest.approx(9.2, abs=.1) and x["rejected_ticks"] == pytest.approx(-7.5)
+    later = [forward_day(d0 + timedelta(40 + i), [(-500, True)]) for i in range(30)]
+    assert go(good + later)["verdict"] == r["verdict"] and go(later[::-1] + good[::-1])["move_ticks"] == r["move_ticks"]      # later days change nothing
+    few = go([forward_day(d0 + timedelta(i), [(5, True)] * 9) for i in range(19)])                          # many signals on too few days
+    assert few["verdict"].startswith("TOO EARLY: 171 of 60 signals on 19 of 20 days")
+    same = go([forward_day(d0 + timedelta(i), [(9 - i % 5, True)] * 3) for i in range(20)])["reward_vs_price"]
+    assert same["rejected"] == 0 and "no evidence" in same["note"]
+    broken = forward_day(d0 - timedelta(1), [(-900, True)], comparison=None)                                # an unusable session is counted, never scored
+    r2 = go([broken, *good])
+    assert (r2["sessions"], r2["usable"]) == (21, 20) and r2["move_ticks"] == r["move_ticks"]
+    other = [forward_day(d0 + timedelta(60), [(700, True)], setup="A")]
+    assert go(good[:5] + other)["signals"] == 15 and go(other)["verdict"].startswith("NOT STARTED")
+    for bad in ([good[0], good[0]], [good[0], {**good[1], "fingerprint": "y"}], [{**good[0], "symbol": "ESH7"}]):
+        with pytest.raises(DataError):
+            go(bad)
 
 
 def test_ambiguous_signals_are_counted_not_hidden():
@@ -136,15 +209,67 @@ def test_cli_backtest_on_synthetic(tmp_path, capsys):
     capsys.readouterr()
     assert cli.main(["backtest", "synthetic", "--final"]) == 0
     v = json.loads(capsys.readouterr().out)["splits"]["final"]["results"]
-    assert v and all(x["verdict"].startswith("INCONCLUSIVE") for x in v.values())
+    assert v and all(x["verdict"].startswith("INCONCLUSIVE" if k in FAMILY else "NOT JUDGED") for k, x in v.items())
 
 
 def test_cli_status_and_observe(two, tmp_path, monkeypatch, capsys):
+    """The report of the day is written when the session ends, even if the feed goes on, and also after Ctrl-C."""
     assert cli.main(["status"]) == 0
     a = two[0]
-    monkeypatch.setattr("sys.stdin", io.StringIO("\n".join(json.dumps(e) for e in events(a))))
-    assert cli.main(["observe", a.symbol, str(a.day), str(tmp_path)]) == 0
-    assert (tmp_path / f"{a.symbol}_{a.day}.json").exists()
+    lines, close = [json.dumps(e) for e in events(a)], cal.ns(a.day, "16:00")
+
+    def feed(upto, then):
+        yield from lines[:upto]
+        yield then()
+        raise AssertionError("read on after the end")
+
+    def stopped():
+        raise KeyboardInterrupt
+    go = lambda store, *more: cli.main(["observe", a.symbol, str(a.day), str(tmp_path / store), "--out", str(tmp_path / "new" / f"{store}.json"), *more])
+    saved = lambda store: json.loads((tmp_path / "new" / f"{store}.json").read_text())
+    monkeypatch.setattr("sys.stdin", feed(None, lambda: json.dumps(dict(k="q", ts=close, rx=close, bid=1, ask=2))))
+    kept = str(tmp_path / "folder" / "t.npz")
+    assert go("s", "--tape", kept) == 0
+    assert (tmp_path / "s" / f"{a.symbol}_{a.day}.json").exists() and saved("s")["profile"] == "stored" and saved("s")["data"]["silent_share"] < .01
+    t = Tape.read(kept)
+    assert all((getattr(t, f) == getattr(a, f)).all() for f in ("t_ts", "t_px", "t_sz", "t_side", "q_ts", "q_bid", "q_ask")) and not t.synthetic
+    for name in (kept, kept[:-4]):                              # numpy adds .npz itself, and would have written over the first file
+        with pytest.raises(DataError, match="a new .npz file"):
+            go("s", "--tape", name)
+    monkeypatch.setattr("sys.stdin", feed(60_000, stopped))
+    assert go("c") == 0 and saved("c")["profile"] == "" and "without a trade" in saved("c")["excluded"]
+
+
+def test_a_kept_day_can_be_run_again(two, tmp_path, monkeypatch, capsys):
+    """The forward test takes months. After a program update all its days have to go through the new version."""
+    a, b = two
+    old, new = tmp_path / "old", tmp_path / "new"
+    for t in two:
+        monkeypatch.setattr("sys.stdin", (json.dumps(e) for e in events(t)))
+        assert cli.main(["observe", t.symbol, str(t.day), str(old), "--out", f"{old}/{t.day}.txt", "--tape", f"{old}/{t.day}.npz"]) == 0
+    monkeypatch.setattr("sys.stdin", None)
+    again = lambda day, tape, *more: cli.main(["observe", a.symbol, str(day), str(new), "--out", f"{new}/{day}.txt", "--replay", f"{old}/{tape}.npz", *more])
+    assert again(a.day, a.day) == again(b.day, b.day) == 0
+    first, second = (json.loads((x / f"{b.day}.txt").read_text()) for x in (old, new))
+    assert first["scores"] and first.pop("feed_latency_ms")["median"] == 3 and second.pop("feed_latency_ms")["median"] == 0 and first == second
+    with pytest.raises(DataError, match=f"holds {a.symbol} on {b.day}"):
+        again(a.day, b.day)
+    first["fingerprint"] = "older"
+    with pytest.raises(DataError, match="observe --replay"):
+        observer.pool([first, {**second, "day": str(a.day)}], config.forward(), config.evaluation())
+
+
+def test_cli_small_things(two, tmp_path, capsys):
+    a = two[0]
+    a.save(tmp_path / "a.npz"), two[1].save(tmp_path / "b.npz")
+    out = lambda *args: (cli.main([str(x) for x in args]), json.loads(capsys.readouterr().out))[1]
+    assert set(out("validate", tmp_path / "*.npz")) == {"a.npz", "b.npz"}                    # Windows leaves the pattern to the program
+    lv = out("levels", tmp_path / "a.npz")["a.npz"]
+    assert lv["price"]["poc"] == lv["in_ticks"]["poc"] / 4 == profile.levels(a).poc / 4
+    for i in range(2):
+        (tmp_path / f"day{i}.json").write_text(json.dumps(forward_day(date(2027, 1, 4 + i), [(5, True)])))
+    r = out("forward", tmp_path / "day*.json", "--out", tmp_path / "f.json")
+    assert r["verdict"].startswith("TOO EARLY: 2 of 300 signals on 2 of 100 days") and json.loads((tmp_path / "f.json").read_text()) == r
 
 
 def test_looking_back_with_the_observer_obeys_the_locks(tmp_path, monkeypatch, looks):

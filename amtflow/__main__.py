@@ -7,8 +7,18 @@ import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from . import backtest, calendar, config, dashboard, live, profile, report, selectivity, stats, synthetic
+from . import backtest, calendar, config, dashboard, live, observer, profile, report, selectivity, stats, synthetic
 from .tape import DataError, Tape, check_lock, validate
+
+
+def files(patterns: list[str]) -> list[Path]:
+    """Windows hands `tapes/*.npz` over as it is typed."""
+    return [f for x in patterns for f in (sorted(Path(x).parent.glob(Path(x).name)) if "*" in x else [Path(x)])]
+
+
+def priced(lv: profile.Levels) -> dict:
+    tick = config.instrument(lv.symbol[:-2]).tick
+    return {"price": {k: getattr(lv, k) * tick for k in ("vah", "poc", "val")}, "in_ticks": lv.__dict__}
 
 
 def main(argv=None) -> int:
@@ -34,8 +44,15 @@ def main(argv=None) -> int:
     q.add_argument("folder"), q.add_argument("--symbol", default="NQ"), q.add_argument("--out")
     q.add_argument("--exam", action="store_true"), q.add_argument("--workers", type=int, default=1)
     q = sub.add_parser("observe", help="read-only observer: event lines on standard input")
-    q.add_argument("symbol"), q.add_argument("day"), q.add_argument("store"), q.add_argument("--out")
+    q.add_argument("symbol"), q.add_argument("day"), q.add_argument("store"), q.add_argument("--out", help="the day's report, for `forward`")
+    q.add_argument("--tape", help="keep the raw trades and quotes too, as a new .npz file")
+    q.add_argument("--replay", help="run a day kept with --tape again, for example after a program update")
     q.add_argument("--exam", action="store_true"), q.add_argument("--final", action="store_true", help="for a recorded sealed day")
+    q = sub.add_parser("forward", help="the forward test: many saved `observe --out` files together")
+    q.add_argument("reports", nargs="+"), q.add_argument("--out")
+    for name, h in (("halt", "press the kill switch of a simulated account"), ("reset", "clear it after looking at the account")):
+        q = sub.add_parser(name, help=h)
+        q.add_argument("journal"), q.add_argument("--limits", required=True), q.add_argument("--note", required=True, help="why")
     q = sub.add_parser("autopilot", help="the autonomous loop on a recorded day, simulated fills only")
     q.add_argument("previous", help="tape of the session before"), q.add_argument("tape")
     q.add_argument("--limits", required=True, help="account limits, see config/limits.example.toml")
@@ -45,7 +62,7 @@ def main(argv=None) -> int:
     q.add_argument("--exam", action="store_true"), q.add_argument("--final", action="store_true", help="for a sealed day (logged)")
     q = sub.add_parser("dashboard", help="one HTML page from saved result files")
     q.add_argument("out")
-    for name in ("selectivity", "proxy", "proxy-prop", "report", "experiments"):
+    for name in ("selectivity", "proxy", "proxy-prop", "report", "experiments", "forward"):
         q.add_argument(f"--{name}")
     a = p.parse_args(argv)
     show = lambda x: print(json.dumps(x, indent=1, default=str))
@@ -61,9 +78,9 @@ def main(argv=None) -> int:
             show({"symbol": t.symbol, "day": t.day, **t.meta, **validate(t)})
     elif a.cmd in ("validate", "levels", "selectivity"):
         cfg = config.load(a.config)
-        f = {"validate": validate, "levels": lambda t: profile.levels(t, cfg["profile"]["value_area_pct"]).__dict__,
+        f = {"validate": validate, "levels": lambda t: priced(profile.levels(t, cfg["profile"]["value_area_pct"])),
              "selectivity": lambda t: selectivity.measure(t, cfg)}[a.cmd]
-        show({Path(x).name: f(Tape.read(x)) for x in a.tapes})
+        show({x.name: f(Tape.read(x)) for x in files(a.tapes)})
     elif a.cmd == "backtest":
         cfg, ins, ev = config.load(a.config), config.instrument(a.symbol), config.evaluation()
         if a.folder == "synthetic":
@@ -85,27 +102,49 @@ def main(argv=None) -> int:
         if a.out:
             Path(a.out).write_text(json.dumps(rep, indent=1))
         show(rep)
+    elif a.cmd == "forward":
+        rep = observer.pool([json.loads(f.read_text()) for f in files(a.reports)], config.forward(), config.evaluation())
+        if a.out:
+            Path(a.out).write_text(json.dumps(rep, indent=1))
+        show(rep)
+    elif a.cmd in ("halt", "reset"):
+        from .execution import autopilot
+        show(autopilot.by_hand(a.journal, config.limits(a.limits), a.cmd, a.note))
     elif a.cmd == "autopilot":
         from .execution import autopilot
         show(autopilot.run_day(Tape.read(a.previous), Tape.read(a.tape), config.load(a.config), config.limits(a.limits),
                                a.journal, a.setup, a.variation, a.exam, a.no_trade, a.final))
     elif a.cmd == "dashboard":
         print(dashboard.build(a.out, selectivity=a.selectivity, proxy=a.proxy, proxy_prop=a.proxy_prop, report=a.report,
-                              experiments=a.experiments))
+                              experiments=a.experiments, forward=a.forward))
     elif a.cmd == "observe":
         day, cfg = date.fromisoformat(a.day), config.load()
         if day != datetime.now(calendar.NY).date():                         # today is the forward test; anything else is a look back
             check_lock(day, a.exam, a.symbol)
-            if stats.part(a.day, config.evaluation()) == "final":
-                if not a.final:
-                    raise DataError(f"{day} is one of the sealed days")
+            if report.is_sealed(a.day, a.final):
                 report.look(cfg["meta"], config.instrument(a.symbol[:-2]), [a.day])
+        if a.tape and (Path(a.tape).exists() or Path(a.tape).suffix != ".npz"):
+            raise DataError(f"--tape needs the name of a new .npz file, not {a.tape}")
+        for f in filter(None, (a.out, a.tape)):                             # now, not after a whole day of collecting
+            Path(f).parent.mkdir(parents=True, exist_ok=True)
+        if a.replay:
+            t = Tape.read(a.replay)
+            if (t.symbol, t.day, t.kind) != (a.symbol, day, "rth"):
+                raise DataError(f"{a.replay} holds {t.symbol} on {t.day} ({t.kind})")
+            feed = live.events(t)
+        else:
+            feed = map(json.loads, sys.stdin)
         ob = live.Observer(a.symbol, day, cfg, live.LevelStore(a.store))
         print(ob.mode, file=sys.stderr)
-        for line in sys.stdin:
-            for o in ob.on_event(json.loads(line)):
-                print(json.dumps(o.to_dict()), flush=True)
-        rep = ob.finish()
+        try:
+            for e in feed:
+                if e["rx"] >= ob.c:                                         # the feed may go on, but the session is over
+                    break
+                for o in ob.on_event(e):
+                    print(json.dumps(o.to_dict()), flush=True)
+        except KeyboardInterrupt:
+            print("stopped by hand", file=sys.stderr)
+        rep = ob.finish(a.tape)
         if a.out:
             Path(a.out).write_text(json.dumps(rep, indent=1))
         show(rep)

@@ -36,12 +36,12 @@ def machine(path, ex, limits=HUGE, heartbeat=60):
     return OrderManager(RiskEngine(limits), Journal(path), ex, symbol="NQH3", ins=NQ, heartbeat_s=heartbeat)
 
 
-def loop(path, prev, cur, setup, variation, crashes=(), cfg=CFG, limits=HUGE):
+def loop(path, prev, cur, setup, variation, crashes=(), cfg=CFG, limits=HUGE, heartbeat=60):
     """Runs the day; at every crash time everything except the exchange and the files is thrown away and rebuilt."""
     ex, lv, start = PaperExchange(cfg, NQ), profile.levels(prev), 0
     logs = []
     for stop in (*crashes, 1 << 62):
-        pilot = Autopilot(cur.day, lv, cfg, NQ, machine(path, ex, limits), setup, variation)
+        pilot = Autopilot(cur.day, lv, cfg, NQ, machine(path, ex, limits, heartbeat), setup, variation)
         n = int(np.searchsorted(cur.t_ts, start, side="right"))
         k = int(np.searchsorted(cur.q_ts, start, side="right")) - 1
         pilot.catch_up(zip(cur.t_ts[:n].tolist(), cur.t_px[:n].tolist(), cur.t_sz[:n].tolist(), cur.t_side[:n].tolist()),
@@ -124,21 +124,26 @@ def test_the_clock_closes_trades(days, tmp_path, minutes, reason):
     assert n >= 2
 
 
-def test_crashes_change_nothing(days, tmp_path):
-    """Ten restarts a day, some with a trade open, some with an order in flight."""
-    open_at_crash = 0
+@pytest.mark.parametrize("heartbeat", [60, 2])
+def test_crashes_change_nothing(days, tmp_path, heartbeat):
+    """Ten restarts a day, some with a trade open, some with an order in flight. With 2 seconds, as in real use, the tapes hold about 30 silences a day."""
+    open_at_crash, why = 0, set()
+    if heartbeat == 2:
+        days = synthetic.days(5, seed=61, per_second=4, pull=0.0006)
     for i, (prev, cur) in enumerate(zip(days, days[1:])):
-        whole, *_ = loop(tmp_path / f"a{i}", prev, cur, "B", "price")
+        whole, calm, log = loop(tmp_path / f"a{i}", prev, cur, "B", "price", heartbeat=heartbeat)
+        why |= {r for _, r in log}
         o = cal.ns(cur.day, "09:30")
         rng = np.random.default_rng(i)
         at = [o + int(x) * S + 500_000_000 for x in rng.integers(60, 23_000, 8)]
         at += [r[0] - 50_000_000 for r in rows(whole)[:1]] + [r[5] - S for r in rows(whole)[:1]]    # in flight; just before the exit
         at = sorted(set(at))
-        broken, pilot, _ = loop(tmp_path / f"b{i}", prev, cur, "B", "price", at)
+        broken, pilot, _ = loop(tmp_path / f"b{i}", prev, cur, "B", "price", at, heartbeat=heartbeat)
         assert rows(broken) == rows(whole) and len(set(broken.sent)) == len(broken.sent)
+        assert (pilot.m.state, pilot.m.risk.st.killed) == (calm.m.state, calm.m.risk.st.killed)
         assert pilot.m.risk.st.day_pnl == pytest.approx(sum(r[-1] for r in rows(whole)))
         open_at_crash += sum(r[0] < c < r[5] for r in rows(whole) for c in at)
-    assert open_at_crash >= 3
+    assert open_at_crash >= 3 and ("the feed was silent, so this signal may be wrong" in why) == (heartbeat == 2)
 
 
 def test_risk_engine_has_the_last_word(days, tmp_path):
@@ -336,10 +341,10 @@ def test_old_signals_and_unsupported_settings_are_refused(days, tmp_path):
 def test_news_windows_and_sealed_days(tmp_path, looks):
     lim = AccountLimits(max_loss_per_trade=900, max_daily_loss=1800, max_contracts=1, starting_balance=50_000, trailing_drawdown=2_000)
     a, b = synthetic.days(2, seed=61, per_second=1)
-    for bad in ("14:15-13:55", "01:55-01:55"):
-        with pytest.raises(ValueError, match="must end after"):
+    for bad in ("14:15-13:55", "01:55-01:55", "1:55-2:15", "15:55-16:30"):              # the third is 2 o'clock in the afternoon, typed wrongly
+        with pytest.raises(ValueError, match="a news window must"):
             run_day(a, b, CFG, lim, tmp_path / "n", no_trade=[bad])
-    a, b = synthetic.days(2, seed=61, first=date(2024, 6, 4), per_second=1)
+    a, b = synthetic.days(2, seed=61, first=date(2024, 6, 4), per_second=4)
     assert run_day(a, b, CFG, lim, tmp_path / "made-up")["config"] == "baseline"
     a.synthetic = b.synthetic = False
     with pytest.raises(DataError, match="sealed"):
@@ -348,7 +353,7 @@ def test_news_windows_and_sealed_days(tmp_path, looks):
     (tmp_path / "l.toml").write_text("max_loss_per_trade=900\nmax_daily_loss=1800\nmax_contracts=1\nstarting_balance=50000\ntrailing_drawdown=2000\n")
     go = lambda *more: cli.main(["autopilot", str(tmp_path / "a.npz"), str(tmp_path / "b.npz"), "--limits", str(tmp_path / "l.toml"),
                                  "--journal", str(tmp_path / "c"), *more])
-    with pytest.raises(DataError, match="sealed"):
+    with pytest.raises(DataError, match="sealed.*--final"):
         go()
     assert not looks.exists()
     assert go("--final") == 0 and json.loads(looks.read_text())["first"] == str(b.day)
@@ -423,6 +428,27 @@ def test_command_line(tmp_path, capsys):
     assert run(b, c) == 0
     two = json.loads(capsys.readouterr().out)
     assert two["balance"] == pytest.approx(one["balance"] + two["day_pnl"], abs=.02)
+    asked = lambda what, *more: (cli.main([what, str(j), "--limits", str(lim), "--note", "I want to look first", *more]), json.loads(capsys.readouterr().out))[1]
+    assert asked("halt")["kill_switch"] == "by hand: I want to look first" and asked("halt")["state"] == "HALTED"
+    d = synthetic.days(4, seed=61, per_second=8, pull=0.0006)[3]
+    d.save(tmp_path / "d.npz")
+    fork = tmp_path / "halted.jsonl"
+    fork.write_text(j.read_text())
+    assert run(c, tmp_path / "d.npz", "--journal", str(fork)) == 0                              # the next day starts halted and trades nothing
+    r = json.loads(capsys.readouterr().out)
+    assert (r["state"], r["trades"]) == ("HALTED", []) and "state HALTED" in (why := {x["result"] for x in r["signals"]}) and "sent" not in why
+    assert asked("reset") == {"state": "FLAT", "kill_switch": "", "balance": two["balance"]}
+    lim.write_text(lim.read_text().replace("50000\n", "49000\n", 1))                          # "updating" the balance would count the losses twice
+    with pytest.raises(DataError, match="started with starting_balance"):
+        run(c, tmp_path / "d.npz")
+    with pytest.raises(DataError, match="started with starting_balance"):
+        asked("reset")
+    lim.write_text(lim.read_text().replace("49000\n", "50000\n", 1).replace("max_loss_per_trade=900", "max_loss_per_trade=800"))      # tighter risk is fine
+    assert run(c, tmp_path / "d.npz") == 0 and json.loads(capsys.readouterr().out)["state"] == "FLAT"
+    for what in ("halt", "reset"):
+        with pytest.raises(DataError, match="no journal"):
+            cli.main([what, str(tmp_path / "typo.jsonl"), "--limits", str(lim), "--note", "x"])
+    assert not (tmp_path / "typo.jsonl").exists()
     late = copy.copy(days[1])
     late.day = date(2026, 8, 24)
     late.save(tmp_path / "late.npz")

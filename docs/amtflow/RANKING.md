@@ -5,16 +5,19 @@ order of *what is worth testing first*, using only facts that do not depend on p
 
 ## Confirmations on NQ, setup B
 
+A verdict needs 300 trades on the development days and 100 on the final days. The trade counts are the estimate of [JOURNAL R6](JOURNAL.md), the "keeps" numbers come from
+random moments on two real days (R2), not from real signals.
+
 | Order | Confirmation | Verdict today | Why |
 |---|---|---|---|
-| 1 | Price control | Test first | The yardstick, and the only one that can get a real answer soon: about 470 trades up to March 2024 find an edge of +0.2R in 6 to 8 of 10 cases |
-| 2 | Net selling after the high (candidate) | Test next | The version of your "are they rewarded?" idea that can really differ: keeps 77%. About 98 of the 100 needed final trades |
-| 3 | Trapped | Test next | Keeps 73%, so it filters without starving the test. About 94 of 100 |
-| 4 | **Reward as written** | **Same as Price** | Kept 3,348 of 3,348. Cannot add anything |
-| 5 | Exhaustion | Too rare to judge | About 27 of the 100 needed final trades from 2021 to 2024 |
-| 6 | Absorption (10 lots) | Too rare on NQ, far too common on ES | Keeps 10% on NQ and 93% on ES. The number needs its own calibration |
-| 7 | Absorption + trapped | Too rare to judge | 13 of 100 |
-| 8 | Large trade (40 lots) | Cannot be tested as written | 1 signal in 2,030, or 4 when the prints of one order are joined. On ES 7 or 11% |
+| 1 | Price control | Test first | The yardstick, and the only one that can get a real answer soon: about 470 to 550 trades up to March 2024 find an edge of +0.2R in 6 to 8 of 10 cases |
+| 2 | Net selling after the high (candidate) | Look at next | The version of your "are they rewarded?" idea that can really differ: keeps 77%. Enough trades, but as a later idea outside the 21 it is only described, never judged. A verdict would need its own question, fixed beforehand |
+| 3 | Trapped | Test next | Keeps 73%, so it filters without starving the test. Just about enough trades: 333 of 300 and 108 of 100 |
+| 4 | **Reward as written** | **Same as Price** | Kept 3,348 of 3,348 random moments (other draws: all but one). Adds practically nothing |
+| 5 | Exhaustion | No verdict possible | About 95 of the 300 development trades, and no new data can add to those days |
+| 6 | Absorption (10 lots) | No verdict possible on NQ, no filter on ES | About 57 of 300. Keeps 10% on NQ and 93% on ES, so the number needs its own calibration |
+| 7 | Absorption + trapped | No verdict possible | About 47 of 300 |
+| 8 | Large trade (40 lots) | Cannot be tested as written | 1 of 2,030 random moments, or 4 when the prints of one order are joined. On ES 7 or 11% |
 
 ## Setups
 
@@ -28,8 +31,8 @@ order of *what is worth testing first*, using only facts that do not depend on p
 
 1. **"Rewarded participants" is already inside the price rule.** Calling it a filter feels like extra proof. It is the same proof twice.
 2. **Tight structural stops are expensive on NQ.** The usual stop is 16 ticks and costs take a quarter of it. The strategy must be right far more often than it looks.
-3. **A level alone carries nothing so far.** In the bar stand-in, price did no better after a failed extension at a real level than at a random one. So order flow has
-   to supply the whole edge, and that is what the tick test will judge.
+3. **There is no sign yet that a level alone helps.** In the bar stand-in, price did no better after a failed extension at yesterday's high or low than at a random level. For
+   value-area edges the question is still open, and that is what the tick test will judge.
 4. **More filters means fewer trades.** Combining absorption with trapped buyers leaves so few trades that no honest test could pass or fail it.
 5. **21 tries need a stiffer test, and a stiffer test needs more trades.** With 21 strategies and no edge at all, about one would pass the usual 5% test by luck. The higher
    bar means that four years of data can only prove very large edges for 20 of the 21. "Not proven" will not mean "does not work".

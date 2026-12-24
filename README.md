@@ -118,8 +118,8 @@ ES orb_cloud re-run (2026-12-18): `examples/es_rerun_2026-12-18.py` / `.json`, p
 
 # amtflow: Auction Market Theory, volume profile and order flow research
 
-A mechanical NQ strategy family (3 setups times 7 order-flow confirmations), tested on real trades and quotes only. Research and simulation: there is
-no broker connection, no network code and no place for a key. **No edge has been shown.** Start with the
+A mechanical NQ strategy family (3 setups times 7 order-flow confirmations). Only real trades and quotes can judge it, and that history is not here yet, so
+**no edge has been shown.** Research and simulation: there is no broker connection, no network code and no place for a key. Start with the
 [ranking](docs/amtflow/RANKING.md) and the [journal](docs/amtflow/JOURNAL.md).
 
 ```bash
@@ -147,4 +147,4 @@ The playbook for trading by hand is personal and lives in the owner's private no
 | `amtflow/adapters/mbo.py`, `tape.py`, `calendar.py` | Market-by-order import, data checks, sessions and rolls, the 2025-26 lock |
 | `amtflow/risk.py`, `execution/` | Risk engine, order manager, journal and the autonomous loop. Simulated or disabled only |
 | `amtflow/live.py`, `observer.py`, `dashboard.py` | Read-only observer, midpoint scoring, one-page dashboard |
-| `amtflow/config/` | The frozen baseline (hash pinned by a test), the pass criteria and 18 one-change experiments |
+| `amtflow/config/` | The frozen baseline (hash pinned by a test), the pass criteria, the forward-test rule and 24 one-change experiments |

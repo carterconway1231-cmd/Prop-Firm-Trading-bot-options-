@@ -11,6 +11,9 @@ from . import calendar as cal
 
 BUY, SELL, UNKNOWN = 1, -1, 0
 LOCK_START = date(2025, 1, 1)          # the vault's 2025-26 lock
+FAR = 100                               # ticks; on the two real days no trade was more than 32 away from both quotes around it
+WIDE = 20                               # ticks between bid and ask; the real days had 1 and 2 most of the time
+SILENT = 0.01                           # share of the session spent in pauses of more than 2 seconds; the real days had none
 
 
 class DataError(ValueError):
@@ -108,7 +111,12 @@ def validate(t: Tape) -> dict:
     if gap > max_gap_s:
         errors.append(f"{gap:.0f}s without a trade (incomplete session?)")
     unknown = float(t.t_sz[t.t_side == UNKNOWN].sum() / t.t_sz.sum())
-    qerr = []
+    qerr, silent, n = [], None, len(t.q_ts)
+    if n and t.kind == "rth":
+        g = np.diff(np.sort(np.concatenate([edges, t.q_ts]), kind="stable"))
+        silent = float(g[g > 2e9].sum() / (c - o))
+        if silent > SILENT:                                     # made-up tapes may be thin on purpose
+            (warnings if t.synthetic else errors).append(f"no data for {silent:.1%} of the session, in {(g > 2e9).sum()} pauses of more than 2s")
     if len(t.q_ts) == 0:
         qerr.append("no quotes")
     else:
@@ -120,10 +128,16 @@ def validate(t: Tape) -> dict:
         qgap = float(np.diff(np.concatenate([[o], t.q_ts, [c]])).max() / 1e9)
         if qgap > max_gap_s:
             qerr.append(f"{qgap:.0f}s without a quote")
+        if (wide := np.median(t.q_ask - t.q_bid)) > WIDE:
+            qerr.append(f"bid and ask are {wide:.0f} ticks apart half of the time")
+        i = np.searchsorted(t.q_ts, t.t_ts, "right")
+        off = np.minimum(*(np.maximum(t.q_bid[j] - t.t_px, t.t_px - t.q_ask[j]) for j in (np.maximum(i - 1, 0), np.minimum(i, n - 1))))
+        if (off > FAR).any():
+            errors.append(f"{(off > FAR).sum()} trades more than {FAR} ticks away from the quotes just before and after")
     if unknown == 1.0:
         qerr.append("no aggressor side")
     elif unknown:
         warnings.append(f"{unknown:.3%} of volume has no aggressor side")
     return {"errors": errors + qerr, "warnings": warnings, "trades": len(t.t_ts), "volume": int(t.t_sz.sum()),
-            "quotes": len(t.q_ts), "longest_trade_gap_s": round(gap, 3), "unknown_side_share": unknown,
+            "quotes": n, "longest_trade_gap_s": round(gap, 3), "silent_share": silent, "unknown_side_share": unknown,
             "ok_profile": not errors, "ok_signals": not errors and not qerr}

@@ -143,7 +143,7 @@ if ([R, D.experiments].some(x => x && x.synthetic)) app.append(el("section", {},
       "None has been tested for profit yet. That needs years of tick data, which is not here."));
   const t = el("div", {class: "tiles"}), add = (a, b) => t.append(el("div", {}, el("b", {}, a), el("span", {}, b)));
   if (D.proxy) add(sign(D.proxy.final.trades.mean_r) + "R", "average trade after costs, bar stand-in test, 2023 to 2024");
-  if (D.selectivity) { const v = Object.values(D.selectivity), p = v.reduce((a, x) => a + x.passed, 0); add(`${(p - v.reduce((a, x) => a + x.hits.reward, 0)).toLocaleString("en-US")} of ${p.toLocaleString("en-US")}`, "price signals the Reward filter would have removed"); }
+  if (D.selectivity) { const v = Object.values(D.selectivity), p = v.reduce((a, x) => a + x.passed, 0); add(`${(p - v.reduce((a, x) => a + x.hits.reward, 0)).toLocaleString("en-US")} of ${p.toLocaleString("en-US")}`, "random price-confirmed moments the Reward filter would have removed"); }
   if (R) add(String(R.days), "days traded in this backtest"); else add("0", "days that can score the real strategy so far");
   add(D.next, "next day the rules would allow a trade");
   s.append(t); app.append(s);
@@ -198,16 +198,50 @@ if (R) {
     if (lost.length) body.append(tableView(table(["Strategy", "Why a signal was not traded", "Times"], lost, [2]), "Signals without a trade"));
     const q = X.reward_vs_price;
     body.append(el("p", {class: "sub", style: "margin-top:12px"}, `Reward against Price (failed extension): kept ${q.kept}, removed ${q.rejected}. ${q.note[0].toUpperCase() + q.note.slice(1)}.`));
+    body.append(tableView(table(["Filter", "Kept", "Average", "Removed", "Average", "Reading"], Object.entries({reward: q, ...X.filters_vs_price}).map(([k, v]) =>
+      [FILTER[k] || k, v.kept, r2(v.kept_mean_r), v.rejected, r2(v.rejected_mean_r), v.note]), [1, 2, 3, 4]), "What every filter keeps and removes (description only)"));
+    full();
   };
-  const fixed = redraw.length; pick.addEventListener("change", show); show();
+  const r2 = v => v == null ? "n/a" : sign(v) + "R", GROUP = {hour: "Hour, New York", weekday: "Weekday", month: "Month", exit: "Way out", open: "Opening price", prior_shape: "Profile shape, day before",
+    volatility: "Range, day before", value_migration: "Value area moved", market: "Last 50 sessions", liquidity: "Volume, day before", news: "News day"};
+  const which = el("select", {"aria-label": "Strategy"}, Object.keys(R.breakdown || {}).sort((a, b) => (b === "B/price") - (a === "B/price")).map(k => el("option", {value: k}, combo(k)))), one = el("div", {});
+  const full = () => {                                 // every number of one strategy, in a list that fits a phone
+    const k = which.value, v = R.splits[pick.value].results[k], e = v && v.expectancy_r, tick = x => x == null ? "n/a" : num(x, 1) + " ticks";
+    if (!k) return;
+    one.replaceChildren(!e ? el("p", {class: "sub"}, "No trade in this period.") : table(["", PART[pick.value]], [["Chances", v.opportunities], ["Trades", v.trades], ["Days with a trade", `${v.trade_days} of ${v.days}`],
+      ["Average trade", r2(e.mean)], ["95% range", e.lo == null ? "n/a" : `${r2(e.lo)} to ${r2(e.hi)}`], ["Win rate", pct(v.win_rate)], ["Average trade in dollars", usd(v.per_trade)], ["Per chance", usd(v.per_opportunity)],
+      ["Average winner", usd(v.avg_win)], ["Average loser", usd(v.avg_loss)], ["Winner divided by loser", num(v.payoff)], ["Profit factor", num(v.profit_factor)], ["Net", usd(v.net)],
+      ["Net if each trade cost 2 ticks more", usd(v.net_cost_stress)], ["Best 3 days, share of profit", pct(v.best3_share)], ["Max drawdown, trade by trade", usd(v.max_drawdown)], ["Max drawdown, day by day", usd(v.max_drawdown_daily)],
+      ["Longest losing streak", v.max_consecutive_losses], ["Planned risk", tick(v.avg_risk_ticks)], ["Worst point of an average trade", tick(v.mae_ticks)], ["Best point of an average trade", tick(v.mfe_ticks)],
+      ["Sharpe (60 days or more)", num(v.sharpe)], ["Sortino (60 days or more)", num(v.sortino)], ["Months up", v.months_positive]], [1]),
+      tableView(table(["", "", "Trades", "Average"], Object.entries(R.breakdown[k]).flatMap(([g, x]) => Object.entries(x).map(([n, y], i) => [i ? "" : GROUP[g] || g, n, y.trades, r2(y.mean_r)])), [2, 3]),
+        "By time and market (all open days, description only)"));
+  };
+  const fixed = redraw.length; pick.addEventListener("change", show); which.addEventListener("change", full); show();
+  if (which.value) card("One strategy in full", null, which, one);
+  if (R.walk_forward && R.walk_forward.folds.length) {
+    const f = R.walk_forward, t = f.test_r || {};
+    card("Walk-forward", "Take the best strategy of 120 days, trade it on the next 40, move on. Information only, it decides nothing.").append(
+      el("p", {}, `${f.trades} trades on unseen days: ${r2(t.mean)} on average` + (t.lo == null ? "." : `, 95% range ${r2(t.lo)} to ${r2(t.hi)}.`)),
+      tableView(table(["Traded on", "Strategy", "Before", "Trades", "After"], f.folds.map(x => [x.test, x.pick ? combo(x.pick) : "none", r2(x.train_r), x.test_trades, r2(x.test_r)]), [2, 3, 4])));
+  }
   if (R.prop) card("Backtest trades in a Topstep 50K account", "One contract per trade, 5-day blocks resampled. Violations count the real order of trades.").append(table(["Strategy", "Gate", "First try passes", "First try fails", "Drawdown violations"],
     Object.entries(R.prop).sort((a, b) => b[1].p_pass_first_attempt - a[1].p_pass_first_attempt).map(([k, v]) => [combo(k), v.gate, pct(v.p_pass_first_attempt), pct(v.p_bust_first_attempt), v.drawdown_violations]), [2, 3, 4]));
+}
+if (D.forward) {
+  const f = D.forward, m = f.move_ticks || {}, q = f.reward_vs_price, t = v => v == null ? "n/a" : sign(v, 1);
+  const s = card("Forward test on live data", "Price move in the 60 seconds after a failed extension. Judged once, at a sample size fixed before the first live day. A move is not profit.");
+  s.append(el("p", {style: "font-size:20px;font-weight:650;line-height:1.3;margin:6px 0 0"}, f.verdict), el("div", {class: "tiles"}, [[`${f.signals} of ${f.rule.min_signals}`, "signals"], [`${f.days} of ${f.rule.min_days}`, "days"],
+    [t(m.mean), "ticks on average"], [m.lo == null ? "n/a" : `${t(m.lo)} to ${t(m.hi)}`, "95% range, ticks"]].map(([a, b]) => el("div", {}, el("b", {}, a), el("span", {}, b)))));
+  if (q) s.append(el("p", {class: "sub", style: "margin-top:12px"}, `Reward against Price: kept ${q.kept}, removed ${q.rejected}. ${q.note[0].toUpperCase() + q.note.slice(1)}.`));
 }
 if (D.experiments) {
   const E = D.experiments, one = k => E.configs[k]["B/price"], s = card("One change at a time", `Failed extension with the Price rule on ${E.days} development days. Every line changes one setting of the frozen baseline.`);
   const k = Object.keys(E.configs).filter(c => one(c) && one(c).lo != null);
   if (k.length) chart(s, w => forest(w, k.map(c => ({name: c.replaceAll("_", " "), note: `${one(c).trades} trades`, mean: one(c).mean, lo: one(c).lo, hi: one(c).hi})), "R", "0 = break even"));
   s.append(tableView(table(["Setting", "Trades", "Average", "Net"], Object.keys(E.configs).map(c => one(c) ? [c, one(c).trades, sign(one(c).mean) + "R", usd(one(c).net)] : [c, 0, "n/a", "n/a"]), [1, 2, 3])));
+  const none = Object.entries(E.no_result || {});
+  if (none.length) s.append(el("p", {class: "sub"}, "No result: " + none.map(([c, why]) => `${c.replaceAll("_", " ")} (${why})`).join("; ") + "."));
 }
 card("What each test needs", null, table(["Data", "Have", "Allows"], [
   ["NQ and ES tick files with bid and ask", "1 day each (2026)", "Software checks only. Those years are your locked exam, and the day before is missing, so no strategy result."],

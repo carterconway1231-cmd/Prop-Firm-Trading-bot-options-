@@ -123,7 +123,7 @@ def window(t, a, b):
 
 
 FILL_CONFIGS = ["baseline", "stop_trigger_trade", "breakeven_1r", "partial_1r", "delta_trail", "node_target",
-                "candle_poc_entry", "full_rotation", "stop_fixed_40", "time_exit_15"]
+                "candle_poc_entry", "full_rotation", "stop_fixed_40", "stop_volatility", "time_exit_15", "latency_500"]
 MUST_SEE = {"baseline": {"stop", "target", "time", "spread", "target already passed"}, "breakeven_1r": {"breakeven", "stop", "target"},
             "partial_1r": {"target+stop", "stop+stop", "target+target"}, "delta_trail": {"trail", "stop"},
             "node_target": {"no node ahead", "target", "stop"},
@@ -149,7 +149,7 @@ def test_fills_match_a_second_simulator(name):
             nodes = tuple(sorted(int(v) for v in now + rng.integers(-90, 90, 3)))
             lv = Levels(far, max(far, now + 40), min(far, now - 40), 1, hvn=nodes)
             got = backtest.simulate(t, lv, o, "x", cfg, NQ)
-            ref = reference.fill(window(t, dec - 10 * S, dec + 2300 * S), lv, o, cfg, cal.ns(D, "15:55"))
+            ref = reference.fill(window(t, dec - (900 if name == "stop_volatility" else 10) * S, dec + 2300 * S), lv, o, cfg, cal.ns(D, "15:55"))
             if isinstance(got, str):
                 assert got == ref
                 seen.add(got)
