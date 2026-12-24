@@ -1,0 +1,75 @@
+{
+ "trades": 1468,
+ "planned_risk_ticks": [
+  10.0,
+  16.0,
+  31.0
+ ],
+ "cost_in_r": {
+  "median": 0.25,
+  "mean": 0.294
+ },
+ "mean_r_before_costs": [
+  -0.026,
+  -0.094,
+  0.042
+ ],
+ "eligible_days_per_year": 208,
+ "trades_needed_in_total": 500.0,
+ "history": {
+  "price": {
+   "kept": 1.0,
+   "trades_per_day": 0.7054,
+   "years_needed": 3.4,
+   "final_trades_from_2021_2024": 117
+  },
+  "reward": {
+   "kept": 1.0,
+   "trades_per_day": 0.7054,
+   "years_needed": 3.4,
+   "final_trades_from_2021_2024": 117
+  },
+  "absorption": {
+   "kept": 0.1034,
+   "trades_per_day": 0.0962,
+   "years_needed": 25.0,
+   "final_trades_from_2021_2024": 16
+  },
+  "trapped": {
+   "kept": 0.7291,
+   "trades_per_day": 0.5643,
+   "years_needed": 4.3,
+   "final_trades_from_2021_2024": 94
+  },
+  "exhaustion": {
+   "kept": 0.1749,
+   "trades_per_day": 0.1616,
+   "years_needed": 14.9,
+   "final_trades_from_2021_2024": 27
+  },
+  "absorption_trapped": {
+   "kept": 0.0847,
+   "trades_per_day": 0.0789,
+   "years_needed": 30.4,
+   "final_trades_from_2021_2024": 13
+  },
+  "large_trade": {
+   "kept": 0.0005,
+   "trades_per_day": 0.0005,
+   "years_needed": 4987.5,
+   "final_trades_from_2021_2024": 0
+  },
+  "reward_delta": {
+   "kept": 0.7749,
+   "trades_per_day": 0.59,
+   "years_needed": 4.1,
+   "final_trades_from_2021_2024": 98
+  },
+  "time_exhaustion": {
+   "kept": 0.0251,
+   "trades_per_day": 0.024,
+   "years_needed": 100.2,
+   "final_trades_from_2021_2024": 4
+  }
+ }
+}
