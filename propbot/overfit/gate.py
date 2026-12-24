@@ -84,21 +84,25 @@ def _load(pnl, dates, names):
     return M, d, list(names), junk
 
 
+MAX_ROW = 20_000   # 80 years of trading days; 2025+ starts at 20,089 in Unix days, 45,658 in Excel days, 250101 as yymmdd
+
+
 def _row_marker(x):
-    """True for entries that plainly carry no date: blank, NaN/NaT/None, or a small row number (0..999,999).
+    """True for entries that plainly carry no date: blank, NaN/NaT/None, or a row number below MAX_ROW.
     2026-12-21 (review blocker): anything else that doesn't parse as a date (epoch in an odd unit, tuples, junk
-    text) may hide a 2025+ day, so undated=True no longer waves it through."""
+    text) may hide a 2025+ day, so undated=True no longer waves it through. 2026-12-24: the bound was 1,000,000,
+    which let 251112 (yymmdd) through as a row number."""
     if x is None:
         return True
     if isinstance(x, (bool, np.bool_)):
         return False
     if isinstance(x, (int, np.integer)):
-        return 0 <= int(x) < 1_000_000
+        return 0 <= int(x) < MAX_ROW
     if isinstance(x, (float, np.floating)):
-        return (not np.isfinite(x) and np.isnan(x)) or (np.isfinite(x) and x == int(x) and 0 <= x < 1_000_000)
+        return (not np.isfinite(x) and np.isnan(x)) or (np.isfinite(x) and x == int(x) and 0 <= x < MAX_ROW)
     if isinstance(x, (str, np.str_)):
         t = str(x).strip()
-        return t.lower() in ("", "nan", "nat", "none") or (t.isdigit() and int(t) < 1_000_000)
+        return t.lower() in ("", "nan", "nat", "none") or (t.isdigit() and int(t) < MAX_ROW)
     return str(x) == "NaT"
 
 
@@ -114,7 +118,8 @@ def _one_date(x):
 
     2026-12-21: parsed one entry at a time. It used to return None for the whole column on the first bad entry,
     so undated=True then skipped the lock for real 2025 rows next to it (review blocker). MM/DD vs DD/MM can't
-    change the year, and the year is all the lock needs."""
+    change the year, and the year is all the lock needs. 2026-12-24: so the year must be written out. pandas reads
+    26-11-12 as 2012-11-26 and 10:30 as today."""
     import datetime as dt
     v = _NAT
     if isinstance(x, (bool, np.bool_)):
@@ -156,7 +161,7 @@ def _one_date(x):
                     try:                                         # anything else pandas can read (fails closed)
                         import pandas as pd
                         t = pd.to_datetime(x, errors="coerce")
-                        if t is not pd.NaT and t is not None:
+                        if t is not pd.NaT and t is not None and str(t.year) in x:
                             v = np.datetime64(str(t)[:10], "D")
                     except (ImportError, ValueError, TypeError, OverflowError):
                         pass
@@ -185,7 +190,7 @@ def overfit_report(pnl, dates=None, names=None, allow_locked=False, S=16, B=2000
                               "(allow_locked=True / --exam is Carter's OK only)")
     if junk and not allow_locked:     # unreadable entries may hide 2025+ days: refused even with undated
         raise ValueError(f"{junk} date entries are neither dates nor row numbers, so the 2025+ lock cannot be "
-                         "checked for them; fix the dates (undated=True does not cover these)")
+                         "checked for them; write them with four-digit years (undated=True does not cover these)")
     n_undated = M.shape[0] if d is None else int(np.isnat(d).sum())
     if n_undated and not (undated or allow_locked):
         raise ValueError(f"dates required: {n_undated} rows have no real date, so the 2025+ lock cannot be "
