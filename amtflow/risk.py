@@ -35,6 +35,11 @@ DAILY = "daily loss limit reached"                      # the only stop that end
 GROUPS = {"NQ": "equity", "MNQ": "equity", "ES": "equity", "MES": "equity"}
 
 
+def stressed_loss(stop_ticks: int, tick_value: float, fee_rt: float) -> float:
+    """What one contract may lose at its stop: 1 tick of slippage and 4 ticks for a gap on top of the distance, plus fees."""
+    return (stop_ticks + 1 + 4) * tick_value + fee_rt
+
+
 class RiskEngine:
     def __init__(self, limits: AccountLimits, state: RiskState | None = None):
         for k in ("max_loss_per_trade", "max_daily_loss", "trailing_drawdown", "starting_balance"):
@@ -43,6 +48,8 @@ class RiskEngine:
         for k in ("max_contracts", "max_entries_per_day", "max_losses_per_day", "max_consecutive_losses"):
             if type(getattr(limits, k)) is not int or getattr(limits, k) < 1:
                 raise ValueError(f"{k} must be a whole number of at least 1")
+        if limits.trailing_drawdown > limits.starting_balance:
+            raise ValueError("trailing_drawdown is larger than starting_balance, so the floor would lie below zero")
         lock = limits.drawdown_locks_at
         if lock is not None and not limits.starting_balance - limits.trailing_drawdown <= lock < math.inf:
             raise ValueError("drawdown_locks_at is below the floor of day one; leave the line out if the floor never locks")
@@ -61,15 +68,14 @@ class RiskEngine:
         return min(self.lim.max_loss_per_trade, self.lim.max_daily_loss + min(self.st.day_pnl, 0.0),
                    self.st.balance - self.floor)
 
-    def size(self, stop_ticks: int, tick_value: float, fee_rt: float, slippage_ticks: int, gap_ticks: int) -> int:
+    def size(self, stop_ticks: int, tick_value: float, fee_rt: float) -> int:
         """Whole contracts, rounded down, against the stressed loss per contract."""
         if stop_ticks <= 0:
             return 0
-        stressed = (stop_ticks + slippage_ticks + gap_ticks) * tick_value + fee_rt
-        return max(0, min(math.floor(self.budget() / stressed), self.lim.max_contracts))
+        return max(0, min(math.floor(self.budget() / stressed_loss(stop_ticks, tick_value, fee_rt)), self.lim.max_contracts))
 
     def check(self, now: int, symbol: str, contracts: int, loss: float) -> str:
-        """An empty string means allowed; otherwise the reason it is refused. `loss`: what the whole order loses at its stop.
+        """An empty string means allowed; otherwise the reason it is refused. `loss`: what the whole order may lose at its stop, slippage and a gap included.
 
         One position or order at a time across all listed markets, so opposing or stacked correlated exposure
         (NQ against ES, or NQ with MNQ) cannot arise."""

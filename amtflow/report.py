@@ -21,9 +21,9 @@ def name(t) -> str:
     return f"{t.setup}/{t.variation}"
 
 
-def sealed_days(res: dict, ev: dict) -> list[str]:
-    """The sessions in the data that lie in the sealed part of the calendar, excluded ones too."""
-    return stats.split_days([d["day"] for d in res["days"]] + [d for d, _ in res["excluded"]], ev)["final"]
+def by_part(res: dict, ev: dict) -> dict[str, list[str]]:
+    """Which sessions in the data belong to which part of the calendar, excluded ones too."""
+    return stats.split_days([d["day"] for d in res["days"]] + [d for d, _ in res["excluded"]], ev)
 
 
 def made_up(days: list[dict]) -> bool:
@@ -75,31 +75,33 @@ def _first_question(res: dict, split: dict, parts: dict, trades: list, ins, ev: 
                                                    sum(parts[p]["results"][k]["opportunities"] for p in ("development", "validation")), ins, ev)}
     if have < q["min_coverage"]:
         out["verdict"] = f"NOT ASKED YET: only {have:.1%} of the days it can trade from {a} to {b} are in the data and usable"
-    elif not made_up(res["days"]) and (earlier := look(res["config"], ins, sorted(keep), mark(*map(_seen, mine)), "first question")):
+    elif not made_up(res["days"]) and (earlier := look(res["config"], ins, sorted(keep), mark(ev, *map(_seen, mine)), "first question")):
         out["verdict"] = f"NOT INDEPENDENT: {len(earlier)} earlier look(s) at this question"
     return out
 
 
 def build(res: dict, ev: dict, final: bool = False, prop_paths: int = 0) -> dict:
     """`final` opens the sealed days, which is logged unless the data is made up (see `look`)."""
-    ins, m = config.instrument(res["instrument"]), ev["minimum"]
-    split = stats.split_days([d["day"] for d in res["days"]] + [d for d, _ in res["excluded"]], ev)
-    sealed = set() if final else set(split["final"])
+    ins, m, first = config.instrument(res["instrument"]), ev["minimum"], str(ev["split"]["development_from"])
+    early = [(d["day"], f"before {first}") for d in res["days"] if d["day"] < first]
+    res = {**res, "days": [d for d in res["days"] if d["day"] >= first], "excluded": [*early, *res["excluded"]]}
+    parts = by_part(res, ev)
+    sealed = set() if final else set(parts["final"])
     seen = [d for d in res["days"] if d["day"] not in sealed]
     trades = [t for d in seen for t in d["trades"]]
     out = {"config": res["config"], "criteria": ev, "instrument": ins.symbol, "days": len(res["days"]), "excluded": res["excluded"],
            "synthetic": made_up(res["days"]), "thresholds_calibrated": ins.calibrated, "splits": {}}
-    last = set(split["final"])
+    last = set(parts["final"])
     shown = [t for t in trades if t.day in last]                             # without a single trade there was nothing to see
-    earlier = look(res["config"], ins, split["final"], mark(*map(_seen, shown))) if final and shown and not out["synthetic"] else []
-    for part, dd in split.items():
+    earlier = look(res["config"], ins, parts["final"], mark(ev, *map(_seen, shown))) if final and shown and not out["synthetic"] else []
+    for part, dd in parts.items():
         if part == "final" and not final:
             out["splits"][part] = {"days": len(dd), "sealed": "open once with --final, after the configuration is frozen"}
             continue
         keep = set(dd)
         out["splits"][part] = _split([d for d in seen if d["day"] in keep], [t for t in trades if t.day in keep], ins, ev)
     if (res["config"]["sha256"], ins.symbol) == (ev["first_question"]["baseline"], ev["first_question"]["market"]):
-        out["first_question"] = _first_question(res, split, out["splits"], trades, ins, ev)     # only the never-tuned baseline
+        out["first_question"] = _first_question(res, parts, out["splits"], trades, ins, ev)     # only the never-tuned baseline
     if final:
         f, dev = out["splits"]["final"]["results"], out["splits"]["development"]["results"]
         enough = lambda k: f[k]["trades"] >= m["trades_final"] and f[k]["trade_days"] >= m["days_final"] and not untested(k, ins)
@@ -134,7 +136,8 @@ def _seen(t) -> tuple:
 
 
 def mark(*what) -> str:
-    """A fingerprint of what is being looked at. The dates alone cannot show that a tape was repaired or swapped."""
+    """A fingerprint of what is being looked at. The dates alone cannot show that a tape was repaired or swapped, and the fingerprint
+    of the files cannot show criteria that were changed in memory."""
     h = hashlib.sha256()
     for x in what:
         h.update(x if isinstance(x, bytes) else repr(x).encode())

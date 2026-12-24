@@ -19,12 +19,15 @@ class Journal:
             return
         raw = self.path.read_bytes()
         good = raw[: raw.rfind(b"\n") + 1]
-        for line in good.splitlines():
-            json.loads(line)
+        self._parse(good.decode("utf-8"))
         if good != raw:
             with open(self.path, "r+b") as f:                   # only ever shortened: a crash here cannot lose a finished line
                 f.truncate(len(good))
                 os.fsync(f.fileno())
+
+    @staticmethod
+    def _parse(text: str) -> list[dict]:
+        return [json.loads(x) for x in text.splitlines() if x.strip()]                  # an editor may have added empty lines
 
     def write(self, kind: str, ts: int, **data) -> None:
         self.f.write(json.dumps({"kind": kind, "ts": int(ts), **data}, sort_keys=True) + "\n")
@@ -32,7 +35,7 @@ class Journal:
         os.fsync(self.f.fileno())
 
     def read(self) -> list[dict]:
-        return [json.loads(x) for x in self.path.read_text(encoding="utf-8").splitlines()]
+        return self._parse(self.path.read_text(encoding="utf-8"))
 
     def close(self) -> None:
         self.f.close()

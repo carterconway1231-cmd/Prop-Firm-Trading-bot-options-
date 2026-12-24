@@ -169,9 +169,9 @@ initial balance, VWAP bands, liquidity sweeps, trade clusters, delta divergence,
 
 ## 12. Where the rules come from: the nine videos
 
-On 2026-12-24 the full automatic captions of videos 4 and 8 were read. Videos 1, 3, 7 and 9 were read through earlier notes. For videos 2, 5 and 6
-YouTube refused the request (a bot check I did not try to get around), so they rest on Carter's summary alone. Nobody watched the charts or checked
-the captions against the sound.
+On 2026-12-24 the full automatic captions of videos 4, 5 and 8 were read, minute by minute. Videos 1, 3, 7 and 9 were read through earlier notes. For
+videos 2 and 6 YouTube refused the request twice (a bot check I did not try to get around), so they rest on Carter's summary alone. Only small preview
+pictures of the charts could be seen, and nobody checked the captions against the sound.
 
 | Video | Explicit instruction | Concept | Personal preference | Trade shown | Hindsight or unproven claim | Rule built from it |
 |---|---|---|---|---|---|---|
@@ -179,7 +179,7 @@ the captions against the sound.
 | 2* | Fresh confirmation after a failed try | Bias can flip | | POC retracement entry | | Two quiet minutes; candle POC entry |
 | 3 | 3-tick move before entry | Absorption or exhaustion | 5 and 2 point stops | His own long, out at breakeven | 19R example; "every single time" | Absorption, Exhaustion |
 | 4 | Broken value area low becomes resistance | Aggressive buyers there "did not get rewarded" | One-day fixed profile | Short on the retest from below, out within about 5 minutes of the open | One trade, chosen afterwards | Setup C |
-| 5* | Do not force the opening minute | Patience | | No trade | | First decision 9:33 |
+| 5 | No trade in the first minute. Levels from finished sessions only, never today's | Buyers at the high shrink "25, 18, 3" and "did not get rewarded" | VWAP band as an extra reason | **None.** Price hit the value area high seconds after the open and he kept his rule | 16R to 80R on a trade nobody took; "70% of the time"; "every single day" | First decision 9:33; prior-session profile; Exhaustion |
 | 6* | | | Account-specific targets | One quick opening short | Other "possible" trades | None |
 | 7 | Prior sessions' levels; POC first, then the far edge | D, P and b shapes, ledges | | Failed auctions above VAH | "Happens every day" | Setup B, POC target, full rotation |
 | 8 | Stop behind a protected candle, or a fixed 5 or 10 points. Two trades, stop after two losses | Three confirmations: trapped, absorption, exhaustion, only once the level is hit | No longer uses CVD; no Mondays or Fridays without big news; trails by hand with a delta profile | | "70% or 68%" reach the other side; a loss is made back "times four"; no slippage | Trapped, Absorption, Exhaustion, structural stop, 2-loss limit |

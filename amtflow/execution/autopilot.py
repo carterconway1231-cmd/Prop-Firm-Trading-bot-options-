@@ -27,7 +27,7 @@ class Autopilot:
     """Feed it quotes, trades and a clock. It decides, sizes, sends, protects, exits and books. `log` says why for each signal."""
 
     def __init__(self, day, levels: Levels, cfg: dict, ins: Instrument, oms: OrderManager, setup: str = "B",
-                 variation: str = "reward", gap_ticks: int = 4, trade_silence_s: float = 15.0):
+                 variation: str = "reward", trade_silence_s: float = 15.0):
         e, p = cfg["exits"], cfg["profile"]
         if cfg["execution"]["entry"] != "market" or e["stop_mode"] == "volatility" or e["trail"] != "none" or e["partial_at_r"] \
                 or e["breakeven_at_r"] or p["source"] != "rth" or p["sessions"] != 1:
@@ -37,7 +37,7 @@ class Autopilot:
         if not ins.calibrated and variation in NQ_SIZES:
             raise ValueError(f"the 10- and 40-lot numbers are not made for {ins.symbol}")
         self.engine = SignalEngine(levels, cal.ns(day, cfg["session"]["open"]), cal.ns(day, cfg["session"]["close"]), cfg)
-        self.lv, self.cfg, self.ins, self.m, self.want, self.gap = levels, cfg, ins, oms, (setup, variation), gap_ticks
+        self.lv, self.cfg, self.ins, self.m, self.want = levels, cfg, ins, oms, (setup, variation)
         self.flat, self.hold = cal.ns(day, cfg["session"]["flatten"]), e["time_exit_minutes"] * MIN
         oms.risk.hours = (self.engine.open, self.flat)
         self.q: tuple[int, int, int] | None = None
@@ -47,11 +47,15 @@ class Autopilot:
         self.silences, self.untold = 0, False                   # of the feed or of its trades; one the signal engine does not know of yet
         self.log: list[tuple[int, str]] = []
 
-    def catch_up(self, trades) -> None:
-        """After a restart: rebuild the day's signal state from the recorded trades without acting on old signals."""
-        for r in trades:
-            self._hear(r[0], trade=True)
-            self._after_silence(self.engine.on_trade(*r))
+    def catch_up(self, trades, quotes=()) -> None:
+        """After a restart: rebuild the day's signal state from the recorded trades without acting on old signals.
+
+        `quotes` are the times of the recorded quotes. Without them a longer pause between two trades counts as a silent feed,
+        because nothing proves that the feed was alive."""
+        for r in sorted([*((t,) for t in quotes), *trades], key=lambda r: r[0]):    # quotes before trades at one instant, as in `replay`
+            trade = len(r) > 1
+            self._hear(r[0], trade)
+            self._after_silence(self.engine.on_trade(*r) if trade else self.engine.on_clock(r[0]))
 
     def _hear(self, ts: int, trade: bool = False) -> None:
         if ts < self.engine.open:
@@ -116,7 +120,7 @@ class Autopilot:
         if isinstance(p, str):
             return p
         _, stop, target, risk = p
-        qty = self.m.risk.size(risk, self.ins.tick_value, self.ins.fee_rt, x["stop_slippage_ticks"], self.gap)
+        qty = self.m.risk.size(risk, self.ins.tick_value, self.ins.fee_rt)
         if qty < 1:
             return "risk budget cannot support one contract"
         return self.m.submit(now, {"decision_ts": o.decision_ts, "setup": o.setup, "variation": self.want[1], "side": o.side,

@@ -88,6 +88,7 @@ All of these are still closed, and each needs its own decision from you:
 - [ ] A strategy that passes the final test on real tick data. None has.
 - [ ] A forward test on live data that agrees with it.
 - [ ] A connected adapter, written against the official ProjectX documentation and tested for lost messages and partial fills.
+- [ ] A check for a late feed. The loop notices when data stops, not when it arrives late. Only the observer measures the delay today.
 - [ ] Your written OK for one named account and one named risk file. This includes Practice accounts.
 - [ ] `LIVE_EXECUTION_ENABLED` changed in the code, in a reviewed pull request.
 

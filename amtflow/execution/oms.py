@@ -16,7 +16,7 @@ from datetime import date
 
 from .. import calendar as cal
 from ..config import Instrument
-from ..risk import RiskEngine
+from ..risk import RiskEngine, stressed_loss
 from . import LIVE_EXECUTION_ENABLED
 from .adapters import SIMULATED, Adapter, DisabledAdapter
 from .journal import Journal
@@ -133,7 +133,7 @@ class OrderManager:
         to_stop, to_target = s * (entry - sig["stop"]), s * (sig["target"] - entry)
         if s not in (1, -1) or to_stop <= 0 or to_target <= 0:
             return "stop or target on the wrong side"
-        why = self.risk.check(now, self.ins.symbol, sig["qty"], (to_stop * self.ins.tick_value + self.ins.fee_rt) * sig["qty"])
+        why = self.risk.check(now, self.ins.symbol, sig["qty"], stressed_loss(to_stop, self.ins.tick_value, self.ins.fee_rt) * sig["qty"])
         if why:
             return why
         if self.a.position(self.symbol) or self.a.working(self.symbol):

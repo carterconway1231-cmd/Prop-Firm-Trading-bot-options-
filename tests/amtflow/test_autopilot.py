@@ -43,8 +43,9 @@ def loop(path, prev, cur, setup, variation, crashes=(), cfg=CFG, limits=HUGE):
     for stop in (*crashes, 1 << 62):
         pilot = Autopilot(cur.day, lv, cfg, NQ, machine(path, ex, limits), setup, variation)
         n = int(np.searchsorted(cur.t_ts, start, side="right"))
-        pilot.catch_up(zip(cur.t_ts[:n].tolist(), cur.t_px[:n].tolist(), cur.t_sz[:n].tolist(), cur.t_side[:n].tolist()))
         k = int(np.searchsorted(cur.q_ts, start, side="right")) - 1
+        pilot.catch_up(zip(cur.t_ts[:n].tolist(), cur.t_px[:n].tolist(), cur.t_sz[:n].tolist(), cur.t_side[:n].tolist()),
+                       cur.q_ts[:k + 1].tolist())
         if k >= 0:
             pilot.on_quote(int(cur.q_ts[k]), int(cur.q_bid[k]), int(cur.q_ask[k]))   # a feed starts with a snapshot
         replay(cur, pilot, ex, start, stop)
@@ -231,10 +232,10 @@ def test_a_silent_feed_spoils_the_signal(tmp_path):
     """The real high of a minute, or its real close, may have printed while the connection was down. Such a minute is not used."""
     lv, o = Levels(950, 1000, 900, 1), cal.ns(date(2023, 1, 10), "09:30")
 
-    def day(silent, quotes_go_on=False, cfg=CFG, at=300, px=None, restart=None, premarket=()):
+    def day(silent, quotes_go_on=False, cfg=CFG, at=300, px=None, restart=None, premarket=(), recorded=True):
         """A failed extension in the minute that starts `at` seconds after the open."""
         px = px or (lambda t: 980 if t < at else 1000 if t < at + 1 else 1003 if t < at + 30 else 996)
-        ex, seen = PaperExchange(cfg, NQ), []
+        ex, seen, alive = PaperExchange(cfg, NQ), [], []
         new = lambda n: Autopilot(date(2023, 1, 10), lv, cfg, NQ, machine(tmp_path / f"{len(list(tmp_path.iterdir()))}", ex, heartbeat=2), "B", "price")
         pilot = new(0)
         for t in premarket:
@@ -244,8 +245,9 @@ def test_a_silent_feed_spoils_the_signal(tmp_path):
             here, ts = not silent[0] < t < silent[1], o + int(t * S)
             if t == restart:
                 pilot = new(1)
-                pilot.catch_up(seen)
+                pilot.catch_up(seen, alive if recorded else ())
             if here or quotes_go_on:
+                alive.append(ts)
                 ex.events(ts, [(px(t) - 1, px(t))], [px(t)])
                 pilot.on_quote(ts, px(t) - 1, px(t))
                 if here:
@@ -264,6 +266,11 @@ def test_a_silent_feed_spoils_the_signal(tmp_path):
     assert day((357, 361)) == []                                                            # nobody knows yet that the minute is over
     for bad, fine in (((302, 317.5), (302, 317)), ((344.5, 361), (345, 361)), ((100, 180), (100, 179.5))):          # only the trades stop
         assert day(bad, True) == refused and day(fine, True) == ["sent"]
+    for gap, quotes in (((320, 323), False), ((60, 180), False), ((60, 179.5), False), ((200, 204), True), ((100, 180), True), ((100, 179.5), True)):
+        assert day(gap, quotes, restart=350) == day(gap, quotes)                            # a restart knows what was known before it
+    assert day((118, 122), at=240, restart=290) == day((118, 122), at=240) == refused       # the minute of its return does not count
+    assert day((200, 204), True, restart=290) == ["sent"]                                   # trades may pause for a moment ...
+    assert day((200, 204), True, restart=290, recorded=False) == refused                    # ... but only recorded quotes prove that it was no silence
     fast = config.load(config.DIR / "experiments" / "intrabar.toml")
     assert day((60, 180), cfg=fast) == refused and day((60, 179.5), cfg=fast) == ["sent"]
 

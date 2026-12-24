@@ -348,7 +348,7 @@ def test_a_partial_fill_may_finish_but_not_linger(tmp_path):
     for ending in ("fills", "hangs"):
         a = SimAdapter()
         m = oms(tmp_path / ending, a)
-        m.submit(100 * S, {**SIG, "qty": 3})
+        assert m.submit(100 * S, {**SIG, "qty": 2}) == ""
         a.pos["NQH7"] = -1
         m.reconcile(101 * S)
         assert m.state == "SENT"
@@ -505,15 +505,16 @@ def test_a_blocked_new_day_starts_after_the_reset(tmp_path):
 
 
 @pytest.mark.parametrize("change,why", [
-    (dict(stop=100_000), "planned loss"), (dict(stop=1036), "planned loss"), (dict(qty=5), "planned loss"), (dict(stop=990), "wrong side"),
+    (dict(stop=100_000), "planned loss"), (dict(stop=1036), "planned loss"), (dict(qty=3), "planned loss"), (dict(stop=990), "wrong side"),
     (dict(target=1010), "wrong side"), (dict(side=1), "wrong side"), (dict(side=2, stop=900, target=1100), "wrong side"),
     (dict(qty=0), "contract count"), (dict(qty=-1), "contract count")])
 def test_the_order_manager_checks_the_order_itself(tmp_path, change, why):
-    """Whoever calls it, however wrong the size or the stop: at most the risk budget (here $200) goes out."""
+    """Whoever calls it, however wrong the size or the stop: at most the risk budget (here $200) goes out, slippage and a gap included.
+    Three contracts lose $131 at their stop, but $206 with 5 more ticks each."""
     a = SimAdapter()
     m = oms(tmp_path, a)
     assert why in m.submit(100 * S, {**SIG, **change}) and not a.sent and not m.j.read()
-    assert m.submit(100 * S, {**SIG, "qty": 4}) == ""         # 4 x (8 ticks x $5 + $3.78) = $175
+    assert m.submit(100 * S, {**SIG, "qty": 2}) == ""         # 2 x (13 ticks x $5 + $3.78) = $138
 
 
 def test_a_full_disk_still_flattens(tmp_path):
@@ -553,6 +554,8 @@ def test_journal_survives_a_torn_line(tmp_path):
     with open(tmp_path / "j", "a") as f:
         f.write('{"kind": "fil')
     assert [e["kind"] for e in Journal(tmp_path / "j").read()] == ["intent"]
+    (tmp_path / "j").write_text('\n{"kind": "intent", "ts": 1}\n\n{"kind": "halt", "ts": 3}\n \n')       # an editor added empty lines
+    assert [e["kind"] for e in Journal(tmp_path / "j").read()] == ["intent", "halt"]
 
 
 def test_a_journal_damaged_in_the_middle_is_refused(tmp_path):
@@ -593,12 +596,12 @@ def test_repairing_the_journal_cannot_lose_it(tmp_path, monkeypatch):
 
 def test_sizing_rounds_down_and_uses_smallest_budget():
     r = risk()
-    assert r.size(9, 5.0, 3.78, 2, 4) == 2                    # 15 ticks x $5 + 3.78 = 78.78; 200 / 78.78
-    assert r.size(60, 5.0, 3.78, 2, 4) == 0                   # one contract does not fit: skip
+    assert r.size(9, 5.0, 3.78) == 2                          # 9 ticks, 1 of slippage, 4 for a gap: 14 x $5 + 3.78 = 73.78; 200 / 73.78
+    assert r.size(60, 5.0, 3.78) == 0                         # one contract does not fit: skip
     r.closed(-150)
     assert r.budget() == 200
     r.st.day_pnl = -390
-    assert r.budget() == 10 and r.size(9, 0.5, 1.22, 2, 4) == 1
+    assert r.budget() == 10 and r.size(9, 0.5, 1.22) == 1
     r.st.day_pnl = 500
     assert r.budget() == 200                                  # winnings never raise the budget
     r = RiskEngine(dataclasses.replace(LIM, max_loss_per_trade=900))
@@ -662,7 +665,7 @@ def test_refusals():
 @pytest.mark.parametrize("change", [
     dict(max_loss_per_trade=0), dict(max_daily_loss=float("inf")), dict(trailing_drawdown=float("nan")), dict(starting_balance=0),
     dict(max_contracts=1.5), dict(max_entries_per_day=2.5), dict(max_losses_per_day=0), dict(max_contracts=True),
-    dict(drawdown_locks_at=0), dict(drawdown_locks_at=47_999)])
+    dict(drawdown_locks_at=0), dict(drawdown_locks_at=47_999), dict(trailing_drawdown=50_001)])
 def test_limits_that_make_no_sense_are_refused(change):
     """A zero left in drawdown_locks_at once switched the drawdown floor off without a word."""
     RiskEngine(dataclasses.replace(LIM, drawdown_locks_at=48_000))

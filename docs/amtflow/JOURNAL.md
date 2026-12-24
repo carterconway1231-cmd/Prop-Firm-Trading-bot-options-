@@ -21,7 +21,7 @@ Newest entries go at the top of each list. Failed tests stay in. Every result he
 | One-minute bars | NQ 2015 to 2024 (mdelcristo on Hugging Face, MIT licence) |
 | Topstep rules | All six help pages opened. The lines that matter for a bot are quoted in `docs/topstep-rules-2026-12-24/`; the others are unchanged since 12-18 |
 | ProjectX documentation | Blocked from here. No feed bridge was written |
-| The nine videos | Full automatic captions of videos 4 and 8. Earlier notes for 1, 3, 7 and 9. YouTube refused 2, 5 and 6 (bot check, not bypassed) |
+| The nine videos | Full automatic captions of videos 4, 5 and 8. Earlier notes for 1, 3, 7 and 9. YouTube refused 2 and 6 twice (bot check, not bypassed) |
 
 The two tick days are from 2026, a locked exam year. They were used to check the software and to count signals, **never** to look at profit.
 
@@ -120,8 +120,9 @@ the development and validation days, where nothing was tuned: about 470 trades, 
   day, and in 8 of 8 runs on the real tapes (made-up levels, results not printed).
 - **Independent reviewers** (other AI agents, with their own code) tried to break it. After the fixes in section 4:
   - Signals rewritten from the specification alone: 13,614 chances over 400 deliberately nasty sessions, no difference.
-  - Looking ahead: the future after a random moment was swapped for another one. 2,394 decisions and 3,276 finished trades, none changed.
-  - Crashes at 80 different points and 12,000 random days with lost messages, late reports and restarts: no order sent twice, no wrong result, nothing left open.
+  - Looking ahead: the future after a random moment was swapped for another one. 2,412 decisions and 3,347 finished trades, none changed.
+  - Crashes at 130 different points and thousands of random days with lost messages, late reports and restarts: no order sent twice, no wrong result, nothing left
+    open. One limit remains: if the exchange loses the stop order *and* stops answering, a trade can be without a stop for more than 3 seconds. No program can repair that.
   - Luck: a false PASS for 21 strategies without an edge came up in 0 to 6% of the runs, depending on the shape of the results (5% is the design), and in 2% for the
     first question. The Topstep gate passed 0 of 420 such strategies.
 - **Nearly 400 planted bugs,** about 150 by me and 244 by a reviewer. Close to 40 of them slipped through the tests at first. Each got a test, was planted again, and
@@ -184,6 +185,7 @@ Found by my own checks, by two rounds of independent review and by planting bugs
 - The loop traded a signal from a minute in which the feed had been silent. After the first fix it still missed three cases: only the trades going silent while
   quotes kept coming, a hole in the minutes *before* the signal, and a whole attempt hidden in the hole. Now every signal after a silence is refused until that edge
   has been quiet for two complete minutes.
+- After a restart an ordinary pause between two trades looked like a silent feed, so good signals were refused. The restart now also reads when quotes arrived.
 - The loop and the backtest disagreed about a print exactly on the time limit, and about when an intrabar trade ends.
 
 **Locks and seals**
@@ -193,7 +195,8 @@ Found by my own checks, by two rounds of independent review and by planting bugs
 - An overnight tape, the wrong contract or a renamed level file was accepted as "yesterday". Now it is refused.
 - News windows typed backwards were accepted and did nothing.
 - The first question could be asked again with every new batch of days, for another market, or after editing the baseline. Now it waits for complete data,
-  belongs to one market and one frozen file, and every asking is logged. The log also recognises the same dates with repaired or swapped data.
+  belongs to one market and one frozen file, and every asking is logged. The log also recognises the same dates with repaired or swapped data, and pass
+  criteria that were changed in memory.
 - A broken import could use up that one question without showing anything. Now only days with usable data count as covered.
 
 **Statistics and reports**

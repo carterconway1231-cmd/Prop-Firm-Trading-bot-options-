@@ -18,9 +18,11 @@ def part(day: str, ev: dict) -> str:
 
 
 def split_days(days: list[str], ev: dict) -> dict[str, list[str]]:
+    """Days before the first development day belong to no part. Their tapes may only serve as "yesterday"."""
     out = {"development": [], "validation": [], "final": []}
     for d in sorted(set(days)):
-        out[part(d, ev)].append(d)
+        if d >= str(ev["split"]["development_from"]):
+            out[part(d, ev)].append(d)
     return out
 
 

@@ -35,15 +35,19 @@ def test_strategies_without_trades_and_wild_ranges_still_draw(tmp_path):
     part = {"days": 20, "results": {"B/price": row(-3, 9e7), "B/reward": row(None, None), "A/price": {"opportunities": 4, "trades": 0, "days": 20, "trade_days": 0}},
             "skipped": {"A/price": {"spread": 4}}, "reward_vs_price": {"kept": 0, "rejected": 0, "note": "none"}}
     rep = {"config": {"name": "x"}, "instrument": "NQ", "days": 20, "synthetic": True,
-           "splits": {"development": part, "validation": part, "final": {"days": 4, "sealed": "x"}}}
+           "splits": {"development": part, "validation": part, "final": {"days": 4, "sealed": "x"}},
+           "first_question": {"verdict": "INCONCLUSIVE", "trades": 470, "detectable_r": .19, "expectancy_r": {"mean": .12, "lo": -.07, "hi": .31}}}
     (tmp_path / "r.json").write_text(json.dumps(rep))
     page = dashboard.build(tmp_path / "d.html", report=tmp_path / "r.json")
-    js = """const {chromium} = require('playwright'); (async () => { const b = await chromium.launch(), p = await b.newPage(), bad = [];
+    js = """const {chromium} = require('playwright'); (async () => { const b = await chromium.launch(), p = await b.newPage({viewport: {width: 375, height: 800}}), bad = [];
       p.on('pageerror', e => bad.push(String(e))); await p.goto('file://' + process.argv[1], {timeout: 20000});
-      console.log(JSON.stringify({bad, lines: await p.locator('svg line').count(), text: await p.innerText('body')})); await b.close(); })();"""
+      const cut = await p.evaluate(() => { const c = [...document.querySelectorAll('section')].find(x => x.innerText.startsWith('The first question'));
+        return [...c.querySelectorAll('*')].filter(x => x.scrollWidth > x.clientWidth + 1 && x.clientWidth || x.getBoundingClientRect().right > innerWidth - 16).map(x => x.innerText); });
+      console.log(JSON.stringify({bad, cut, lines: await p.locator('svg line').count(), text: await p.innerText('body')})); await b.close(); })();"""
     r = subprocess.run(["node", "-e", js, str(page)], capture_output=True, text=True, timeout=60)
     d = json.loads(r.stdout)
-    assert not d["bad"] and d["lines"] < 40
+    assert not d["bad"] and d["lines"] < 40 and not d["cut"]                                # the answer that matters fits on a phone, without scrolling
+    assert all(x in d["text"] for x in ("INCONCLUSIVE", "470", "+0.12R", "\u22120.07R to +0.31R", "+0.19R"))
     assert "Not enough trades for a range: Failed extension \u00b7 Reward (9), Edge rejection \u00b7 Price control (0)." in d["text"]
 
 

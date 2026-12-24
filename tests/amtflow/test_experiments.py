@@ -170,7 +170,7 @@ def ev(result):
 
 def test_final_days_stay_sealed(result, ev):
     spoiled = copy.deepcopy(result)
-    sealed = set(report.sealed_days(result, ev))
+    sealed = set(report.by_part(result, ev)["final"])
     hit = 0
     for d in spoiled["days"]:
         if d["day"] in sealed:
@@ -217,18 +217,33 @@ def test_opening_the_final_days_logs_itself(ev, looks):
 
 
 def test_the_same_dates_with_other_tapes_are_another_look(looks):
-    """20 days unusable in the first run and repaired in the second: the dates are the same, the trades are not."""
+    """20 days unusable in the first run and repaired in the second: the dates are the same, the trades are not. So are looser criteria."""
     z = np.random.default_rng(5).normal(0, 1, 1000)
 
-    def ask(bad):
+    def ask(bad, ev=EV):
         r = many({"B/price": lambda i: .5 + z[i]})
         r["excluded"] = [(d["day"], "gap") for d in r["days"][bad:bad + 20]]
         del r["days"][bad:bad + 20]
-        r = report.build(r, EV, True)
+        r = report.build(r, ev, True)
         return r["first_question"]["verdict"], r["splits"]["final"]["results"]["B/price"]["verdict"]
     assert ask(100) == ask(100) == ("PASS", "PASS")
     assert ask(300) == ("NOT INDEPENDENT: 2 earlier look(s) at this question", "PASS")
     assert ask(900) == ("NOT INDEPENDENT: 3 earlier look(s) at this question", "NOT INDEPENDENT: 3 earlier look(s) at these days")
+    looks.unlink()
+    loose = {**EV, "criteria": {**EV["criteria"], "alpha": .9}}                             # handed over in memory, no file has changed
+    assert ask(100) == ("PASS", "PASS") and all(v.startswith("NOT INDEPENDENT: 1") for v in ask(100, loose))
+
+
+def test_older_days_never_count():
+    """Tapes from before the first development day may only serve as "yesterday". They once entered the first question and turned a FAIL into a PASS."""
+    z = np.random.default_rng(5).normal(-.05, 1, 1900)
+    old = many({"B/price": lambda i: 2 + z[i]}, first=date(2018, 1, 2), n=700)
+    new = many({"B/price": lambda i: z[i]}, first=date(2021, 1, 4), n=1000)
+    both = {**new, "days": old["days"] + new["days"], "excluded": [("2017-01-03", "gap")]}
+    a, b = report.build(new, EV, prop_paths=20), report.build(both, EV, prop_paths=20)
+    assert a["first_question"]["verdict"] == "FAIL" and a.pop("excluded") == []
+    assert b.pop("excluded") == [*((d["day"], "before 2021-01-04") for d in old["days"]), ("2017-01-03", "gap")] and old["days"][-1]["day"] < "2021-01-04"
+    assert a == b
 
 
 def test_all_21_are_listed_with_the_reasons_for_no_trade(result, ev):

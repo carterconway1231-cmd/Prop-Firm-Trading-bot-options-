@@ -76,8 +76,8 @@ def main(argv=None) -> int:
         if a.out:
             Path(a.out).write_text(json.dumps(rep, indent=1, default=str))
         if a.topstep_csv:
-            sealed = set() if a.final else set(report.sealed_days(res, ev))
-            report.export_topstep([t for d in res["days"] if d["day"] not in sealed for t in d["trades"]
+            shown = {d for part, dd in report.by_part(res, ev).items() if a.final or part != "final" for d in dd}
+            report.export_topstep([t for d in res["days"] if d["day"] in shown for t in d["trades"]
                                    if report.name(t) == "B/price"], a.topstep_csv, ins)
         show(rep)
     elif a.cmd == "experiments":
