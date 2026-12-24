@@ -1,0 +1,2 @@
+pyarrow>=15
+numba>=0.61

@@ -1,0 +1,22 @@
+# Statistical criteria, fixed on 2026-12-24 BEFORE any tick backtest was run.
+[split]
+development = 0.60
+validation = 0.20
+final = 0.20
+
+[minimum]
+trades_final = 100          # per variation, final split
+days_final = 60             # days with at least one trade, final split
+trades_development = 300
+
+[criteria]
+family_size = 21            # setups x variations per instrument; Holm across the family
+alpha = 0.05
+bootstrap_paths = 20000     # day-level resampling
+min_expectancy_r = 0.10     # after costs; thinner edges count as noise (vault research lesson 12-15)
+cost_stress_ticks = 2       # must still be positive with this many extra ticks per round turn
+max_best3_share = 0.50      # best 3 days may carry at most this share of net profit
+
+[incremental]
+# Reward vs Price control: paired by opportunity, day-clustered. Reward must beat the trades it rejects.
+min_rejected = 50

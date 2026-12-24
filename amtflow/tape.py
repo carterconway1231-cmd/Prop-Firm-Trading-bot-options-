@@ -1,0 +1,112 @@
+"""Tick tape: integer-tick prices, UTC nanosecond times, and hard validation. Bad data is refused, not repaired."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+
+import numpy as np
+
+from . import calendar as cal
+
+BUY, SELL, UNKNOWN = 1, -1, 0
+LOCK_START = date(2025, 1, 1)          # the vault's 2025-26 lock
+
+
+class DataError(ValueError):
+    pass
+
+
+class LockedDataError(DataError):
+    pass
+
+
+def check_lock(d: date, exam: bool, what: str) -> None:
+    if d >= LOCK_START and not exam:
+        raise LockedDataError(f"{what}: {d} is inside the locked years (2025-26); exam=True needs Carter's OK")
+
+
+@dataclass
+class Tape:
+    """One regular session of one dated contract. Trades and quotes are each sorted by time."""
+    symbol: str
+    day: date
+    t_ts: np.ndarray
+    t_px: np.ndarray
+    t_sz: np.ndarray
+    t_side: np.ndarray
+    q_ts: np.ndarray
+    q_bid: np.ndarray
+    q_ask: np.ndarray
+    source: str = ""
+    synthetic: bool = False
+    meta: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        for n in ("t_ts", "t_px", "t_sz", "q_ts", "q_bid", "q_ask"):
+            setattr(self, n, np.asarray(getattr(self, n), dtype=np.int64))
+        self.t_side = np.asarray(self.t_side, dtype=np.int8)
+
+    def save(self, path: str | Path) -> None:
+        np.savez_compressed(path, **{k: getattr(self, k) for k in
+                            ("t_ts", "t_px", "t_sz", "t_side", "q_ts", "q_bid", "q_ask")},
+                            info=np.array([self.symbol, str(self.day), self.source, str(self.synthetic)]))
+
+    @classmethod
+    def read(cls, path: str | Path) -> "Tape":
+        with np.load(path, allow_pickle=False) as z:
+            sym, day, src, syn = z["info"].tolist()
+            arr = {k: z[k] for k in z.files if k != "info"}
+        return cls(sym, date.fromisoformat(day), source=src, synthetic=syn == "True", **arr)
+
+
+def to_ticks(price: np.ndarray, tick: float) -> np.ndarray:
+    x = np.asarray(price, dtype=float) / tick
+    r = np.rint(x)
+    if len(x) and np.abs(x - r).max() > 1e-6:
+        raise DataError("price not on the instrument's tick grid")
+    return r.astype(np.int64)
+
+
+def validate(t: Tape, max_gap_s: int = 60) -> dict:
+    """Checks a session. `ok_profile` = usable for a volume profile; `ok_signals` = usable for order flow too."""
+    o, c = cal.ns(t.day, "09:30"), cal.ns(t.day, "16:00")
+    errors, warnings = [], []
+    if not cal.is_session(t.day):
+        errors.append("not an exchange session")
+    elif cal.is_early_close(t.day):
+        errors.append("shortened session")
+    if not len(t.t_ts):
+        return {"errors": errors + ["no trades"], "warnings": [], "ok_profile": False, "ok_signals": False}
+    if (np.diff(t.t_ts) < 0).any() or (np.diff(t.q_ts) < 0).any():
+        errors.append("timestamps out of order")
+    if t.t_ts[0] < o or t.t_ts[-1] >= c:
+        errors.append("trades outside 09:30-16:00 New York")
+    if (t.t_sz <= 0).any():
+        errors.append("non-positive trade size")
+    if not np.isin(t.t_side, (BUY, SELL, UNKNOWN)).all():
+        errors.append("bad aggressor code")
+    edges = np.concatenate([[o], t.t_ts, [c]])
+    gap = float(np.diff(edges).max() / 1e9)
+    if gap > max_gap_s:
+        errors.append(f"{gap:.0f}s without a trade (incomplete session?)")
+    unknown = float(t.t_sz[t.t_side == UNKNOWN].sum() / t.t_sz.sum())
+    qerr = []
+    if len(t.q_ts) == 0:
+        qerr.append("no quotes")
+    else:
+        crossed = float((t.q_bid >= t.q_ask).mean())
+        if crossed > 0.001:
+            qerr.append(f"{crossed:.2%} locked or crossed quotes")
+        elif crossed:
+            warnings.append(f"{crossed:.4%} locked or crossed quotes")
+        qgap = float(np.diff(np.concatenate([[o], t.q_ts, [c]])).max() / 1e9)
+        if qgap > max_gap_s:
+            qerr.append(f"{qgap:.0f}s without a quote")
+    if unknown == 1.0:
+        qerr.append("no aggressor side")
+    elif unknown:
+        warnings.append(f"{unknown:.3%} of volume has no aggressor side")
+    return {"errors": errors + qerr, "warnings": warnings, "trades": len(t.t_ts), "volume": int(t.t_sz.sum()),
+            "quotes": len(t.q_ts), "longest_trade_gap_s": round(gap, 3), "unknown_side_share": unknown,
+            "ok_profile": not errors, "ok_signals": not errors and not qerr}
