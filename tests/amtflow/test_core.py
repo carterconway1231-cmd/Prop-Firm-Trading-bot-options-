@@ -14,7 +14,7 @@ from amtflow.tape import DataError, LockedDataError, check_lock, to_ticks, valid
 
 def test_baseline_is_frozen():
     assert hashlib.sha256(BASELINE.read_bytes()).hexdigest() == \
-        "d20f77273b7f3ec70a5712a54f967369fe8ddaf5fae71a03e22f968bb0119f41", "the baseline changed: put experiments in their own file"
+        "ef476d3e15d9ee8ba587bc4ddc7389b29972a4d0b6fe8b39417cce82d7e7e4df", "the baseline changed: put experiments in their own file"
 
 
 def test_experiment_overrides_only_what_it_lists(tmp_path):

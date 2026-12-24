@@ -6,10 +6,13 @@ minute it is deciding. Short setups at VAH are written out; longs are the same r
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 
+import numpy as np
+
 from .orderflow import MIN
-from .profile import Levels
+from .profile import Levels, value_area
 from .tape import BUY, SELL, UNKNOWN
 
 VARIATIONS = ("price", "reward", "absorption", "trapped", "exhaustion", "absorption_trapped", "large_trade")
@@ -31,6 +34,9 @@ class Opportunity:
     reason: str = ""
     of_valid: bool = True       # False when any post-contact trade has no aggressor side
     ambiguous: bool = False     # both levels fired opposite signals in one minute
+    extra: dict[str, bool] = field(default_factory=dict)    # research candidates; never part of the baseline 21
+    candle_poc: int | None = None       # busiest price of the confirmation minute (ties: lower)
+    lv: Levels | None = None    # only with a developing profile: the levels in force at this decision
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -78,14 +84,41 @@ def confirmations(px, sz, side, ts, body_top: int, c: dict) -> tuple[dict[str, b
     return out, True
 
 
+def candidates(px, sz, side, ts, sig: dict, c: dict) -> dict[str, bool]:
+    """Research alternatives for a price-confirmed SHORT, registered 2026-12-24 before any outcome was read.
+
+    reward_delta: after the first high, aggressive selling outweighs aggressive buying. The baseline Reward asks for
+    one sell print anywhere 3+ ticks below the high, which real tape almost always has.
+    time_exhaustion: Reward, plus aggressive buying that shrinks strictly over the three 2-second windows ending at the
+    first high, each window above zero (the baseline Exhaustion does the same across three price rows)."""
+    if UNKNOWN in side:
+        return {"reward_delta": False, "time_exhaustion": False}
+    i0 = px.index(max(px))
+    w, v = c["absorption_window_ms"] * 1_000_000, [0, 0, 0]
+    for t, z, s in zip(ts[:i0 + 1], sz, side):
+        k = (ts[i0] - t) // w                           # 0 = the window that ends at the high
+        if s == BUY and k < 3:
+            v[k] += z
+    return {"reward_delta": sum(z * s for z, s in zip(sz[i0 + 1:], side[i0 + 1:])) < 0,
+            "time_exhaustion": sig["reward"] and v[2] > v[1] > v[0] > 0}
+
+
 class SignalEngine:
-    """One session, one instrument, levels frozen before the open."""
+    """One session, one instrument, levels frozen before the open.
+
+    Two experiments change that: a developing profile replaces the levels each minute from today's finished minutes,
+    and decide = "first_trade" does not wait for the minute close. Both still use only what has already printed."""
 
     def __init__(self, levels: Levels, open_ns: int, close_ns: int, cfg: dict):
         if open_ns % MIN or close_ns % MIN:
             raise ValueError("session must start and end on a minute")
-        self.lv, self.open, self.close = levels, open_ns, close_ns
+        if cfg["confirm"]["decide"] not in ("close", "first_trade"):
+            raise ValueError(cfg["confirm"]["decide"])
+        self.dev, self.pct, self.vol = cfg["profile"]["developing_after_min"], cfg["profile"]["value_area_pct"], Counter()
+        self.lv, self.open, self.close = None if self.dev else levels, open_ns, close_ns
         self.x, self.c = cfg["context"], cfg["confirm"]
+        self.fast = self.c["decide"] == "first_trade"
+        self.fired: dict[str, set] = {}                 # first_trade only: what each touched level already gave this minute
         self.minute = open_ns
         self.buf: list[tuple[int, int, int, int]] = []
         self.closes: list[int | None] = []              # one per elapsed minute; None = no trade
@@ -99,6 +132,8 @@ class SignalEngine:
         out = self.on_clock(ts)
         if self.open <= ts < self.close:
             self.buf.append((ts, px, sz, side))
+            if self.fast and self.lv:
+                out += self._intrabar(ts, px)
         return out
 
     def on_clock(self, now: int) -> list[Opportunity]:
@@ -111,9 +146,9 @@ class SignalEngine:
 
     def _close_minute(self) -> list[Opportunity]:
         end, buf = self.minute + MIN, self.buf
-        self.minute, self.buf = end, []
+        self.minute, self.buf, self.fired = end, [], {}
         found = []
-        for name, L in (("VAH", self.lv.vah), ("VAL", self.lv.val)):
+        for name, L in (("VAH", self.lv.vah), ("VAL", self.lv.val)) if self.lv else ():
             touched = any(abs(p - L) <= self.x["contact_ticks"] for _, p, _, _ in buf)
             if not touched:
                 self.quiet[name] += 1
@@ -129,8 +164,40 @@ class SignalEngine:
             for o in found:
                 o.ambiguous = True
         self.closes.append(buf[-1][1] if buf else None)
+        if self.fast:
+            found = []                                  # already decided print by print
+        if self.dev:
+            self._develop(buf, end)
         self.opportunities += found
         return found
+
+    def _develop(self, buf: list, end: int) -> None:
+        for _, p, z, _ in buf:
+            self.vol[p] += z
+        if self.vol and end - self.open >= self.dev * MIN:
+            lo, hi = min(self.vol), max(self.vol)
+            v = np.array([self.vol[p] for p in range(lo, hi + 1)])
+            self.lv = Levels(*value_area(lo, v, self.pct), int(v.sum()))
+
+    def _intrabar(self, now: int, px: int) -> list[Opportunity]:
+        out = []
+        for name, L in (("VAH", self.lv.vah), ("VAL", self.lv.val)):
+            if self.quiet[name] < self.x["rearm_minutes"]:
+                continue
+            if abs(px - L) <= self.x["contact_ticks"]:
+                self.fired.setdefault(name, set())      # first contact of this minute
+            if name not in self.fired:
+                continue
+            o = self._evaluate(name, L, self.buf, now)
+            if o:
+                new = {v for v, hit in {**o.signals, **o.extra}.items() if hit and (o.setup, v) not in self.fired[name]}
+                if new:
+                    self.fired[name] |= {(o.setup, v) for v in new}
+                    o.signals = {v: v in new for v in o.signals}
+                    o.extra = {v: v in new for v in o.extra}
+                    out.append(o)
+        self.opportunities += out
+        return out
 
     def _evaluate(self, name: str, L: int, buf: list, end: int) -> Opportunity | None:
         n = self.x["closes_required"]
@@ -152,7 +219,8 @@ class SignalEngine:
         sz = [z for _, _, z, _ in buf[i:]]
         sd = [m * s for _, _, _, s in buf[i:]]
         lev, hi, close = m * L, max(px), px[-1]
-        o = Opportunity(name, L, side, ts[0], end, "", m * hi, m * close, {v: False for v in VARIATIONS})
+        o = Opportunity(name, L, side, ts[0], end, "", m * hi, m * close, {v: False for v in VARIATIONS},
+                        lv=self.lv if self.dev else None)
         if not rotation:
             o.setup = "C"
         elif hi > lev:
@@ -168,6 +236,11 @@ class SignalEngine:
             o.reason = "response too small"
         else:
             o.signals, o.of_valid = confirmations(px, sz, sd, ts, max(m * buf[0][1], close), self.c)
+            o.extra = candidates(px, sz, sd, ts, o.signals, self.c)
+            vol = Counter()
+            for _, p, z, _ in buf:
+                vol[p] += z
+            o.candle_poc = min(vol, key=lambda p: (-vol[p], p))
         return o
 
 

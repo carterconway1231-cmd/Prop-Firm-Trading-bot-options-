@@ -61,8 +61,11 @@ class RiskEngine:
         stressed = (stop_ticks + slippage_ticks + gap_ticks) * tick_value + fee_rt
         return max(0, min(math.floor(self.budget() / stressed), self.lim.max_contracts))
 
-    def check(self, now: int, symbol: str, side: int, contracts: int) -> str:
-        """"" = allowed, otherwise the reason it is refused."""
+    def check(self, now: int, symbol: str, contracts: int) -> str:
+        """An empty string means allowed; otherwise the reason it is refused.
+
+        One position or order at a time across all listed markets, so opposing or stacked correlated exposure
+        (NQ against ES, or NQ with MNQ) cannot arise."""
         s, grp = self.st, GROUPS.get(symbol)
         if s.killed:
             return f"kill switch: {s.killed}"
@@ -74,7 +77,7 @@ class RiskEngine:
             if a <= now < b:
                 return f"news: {why}"
         if s.open_risk:
-            return "position or order already active"
+            return "position or order already active in a correlated market"
         if s.entries >= self.lim.max_entries_per_day:
             return "daily entries"
         if s.losses >= self.lim.max_losses_per_day:

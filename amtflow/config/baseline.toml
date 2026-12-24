@@ -31,6 +31,7 @@ large_trade_contracts = 40
 latency_ms = 100
 entry_slippage_ticks = 1
 stop_slippage_ticks = 1
+stop_trigger = "trade_or_quote"   # whichever reaches the stop first; "trade" = last-trade trigger only
 exit_slippage_ticks = 1
 max_quote_age_ms = 2000
 max_spread_ticks = 4

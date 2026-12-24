@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 
 from .orderflow import MIN
-from .signals import VARIATIONS, confirmations
+from .signals import VARIATIONS, candidates, confirmations
 from .tape import Tape
 
 
@@ -16,7 +16,7 @@ def measure(t: Tape, cfg: dict, per_minute: int = 3, seed: int = 0) -> dict:
     rng, c = np.random.default_rng(seed), cfg["confirm"]
     cuts = np.flatnonzero(np.diff(t.t_ts // MIN)) + 1
     n = passed = 0
-    hits = dict.fromkeys(VARIATIONS, 0)
+    hits = dict.fromkeys((*VARIATIONS, "reward_delta", "time_exhaustion"), 0)
     for idx in np.split(np.arange(len(t.t_ts)), cuts):
         a, b = int(idx[0]), int(idx[-1]) + 1
         for k in rng.integers(a, b, per_minute):
@@ -27,8 +27,11 @@ def measure(t: Tape, cfg: dict, per_minute: int = 3, seed: int = 0) -> dict:
                     continue
                 passed += 1
                 top = max(m * int(t.t_px[a]), px[-1])
-                sig, _ = confirmations(px, t.t_sz[k:b].tolist(), (m * t.t_side[k:b]).tolist(), t.t_ts[k:b].tolist(), top, c)
-                for v in VARIATIONS:
+                sz, sd, ts = t.t_sz[k:b].tolist(), (m * t.t_side[k:b]).tolist(), t.t_ts[k:b].tolist()
+                sig, _ = confirmations(px, sz, sd, ts, top, c)
+                sig |= candidates(px, sz, sd, ts, sig, c)
+                for v in hits:
                     hits[v] += sig[v]
     return {"windows": n, "price_rule_passes": passed / n,
-            "pass_rate_given_price": {v: hits[v] / max(passed, 1) for v in VARIATIONS}}
+            "pass_rate_given_price": {v: hits[v] / max(passed, 1) for v in hits},
+            "passed": passed, "hits": hits}

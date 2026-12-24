@@ -19,6 +19,24 @@ def walk_forward(days: list[str], train: int, test: int) -> list[tuple[list[str]
     return [(d[i:i + train], d[i + train:i + train + test]) for i in range(0, len(d) - train - test + 1, test)]
 
 
+def walk_forward_select(trades, days: list[str], wf: dict) -> dict:
+    """Choose the best setup/variation on each training window and trade it on the next, unseen window."""
+    folds, taken = [], []
+    for train, test in walk_forward(days, wf["train_days"], wf["test_days"]):
+        a, b, seen = set(train), set(test), defaultdict(list)
+        for t in trades:
+            if t.day in a:
+                seen[(t.setup, t.variation)].append(t.r)
+        ok = {k: float(np.mean(v)) for k, v in seen.items() if len(v) >= wf["min_train_trades"]}
+        pick = max(sorted(ok), key=ok.get) if ok else None
+        out = [t for t in trades if t.day in b and (t.setup, t.variation) == pick]
+        taken += out
+        folds.append({"test": f"{test[0]} to {test[-1]}", "pick": "/".join(pick) if pick else None,
+                      "train_r": ok.get(pick), "test_trades": len(out),
+                      "test_r": float(np.mean([t.r for t in out])) if out else None})
+    return {"folds": folds, "trades": len(taken), "test_r": cluster_mean(taken, 20_000) if taken else None}
+
+
 def daily(trades, days: list[str], key="r") -> np.ndarray:
     by = defaultdict(float)
     for t in trades:
@@ -66,9 +84,9 @@ def holm(ps: dict, alpha: float) -> dict:
 def summary(trades, days: list[str], opportunities: int, ins, ev: dict, extra_ticks: int = 0) -> dict:
     """The section-12 report for one variation."""
     n = len(trades)
-    base = {"opportunities": opportunities, "trades": n, "days": len(days)}
+    base = {"opportunities": opportunities, "trades": n, "days": len(days), "trade_days": len({t.day for t in trades})}
     if not n:
-        return {**base, "verdict": "no trades"}
+        return base
     cost = extra_ticks * ins.tick_value
     net = np.array([t.net - cost for t in trades])
     win, loss = net[net > 0], net[net < 0]
@@ -102,19 +120,20 @@ def group(trades, fn) -> dict:
     return {k: {"trades": len(v), "mean_r": round(float(np.mean(v)), 3)} for k, v in sorted(g.items())}
 
 
-def verdict(s: dict, holm_ok: bool, ev: dict) -> str:
-    """PASS / FAIL / INCONCLUSIVE on the final split, using criteria fixed before any run."""
+def verdict(final: dict, development_trades: int, holm_ok: bool, ev: dict) -> str:
+    """PASS / FAIL / INCONCLUSIVE for the final split only, using criteria fixed before any run."""
     m, c = ev["minimum"], ev["criteria"]
-    if s["trades"] < m["trades_final"] or s["days"] < m["days_final"]:
+    if (final["trades"] < m["trades_final"] or final["trade_days"] < m["days_final"]
+            or development_trades < m["trades_development"]):
         return "INCONCLUSIVE (sample too small)"
-    e = s["expectancy_r"]
-    if (holm_ok and e["lo"] > 0 and e["mean"] >= c["min_expectancy_r"] and s["net_cost_stress"] > 0
-            and s["best3_share"] is not None and s["best3_share"] <= c["max_best3_share"]):
+    e = final["expectancy_r"]
+    if (holm_ok and e["lo"] > 0 and e["mean"] >= c["min_expectancy_r"] and final["net_cost_stress"] > 0
+            and final["best3_share"] is not None and final["best3_share"] <= c["max_best3_share"]):
         return "PASS"
     return "FAIL" if e["hi"] < c["min_expectancy_r"] or e["mean"] <= 0 else "INCONCLUSIVE"
 
 
-def incremental(price_trades, keep: set, paths: int, seed: int = 7) -> dict:
+def incremental(price_trades, keep: set, ev: dict, seed: int = 7) -> dict:
     """Does a filter help? Mean R of Price trades it keeps minus those it rejects, resampled by day."""
     by = defaultdict(lambda: [0.0, 0, 0.0, 0])
     for t in price_trades:
@@ -124,15 +143,19 @@ def incremental(price_trades, keep: set, paths: int, seed: int = 7) -> dict:
         b[j + 1] += 1
     a = np.array(list(by.values()), float).reshape(-1, 4)
     nk, nr = int(a[:, 1].sum()), int(a[:, 3].sum())
-    out = {"kept": nk, "rejected": nr}
+    lost = [t.r for t in price_trades if t.decision_ts not in keep]
+    out = {"kept": nk, "rejected": nr, "rejected_winners": sum(r > 0 for r in lost), "rejected_losers": sum(r < 0 for r in lost)}
     if not nk or not nr:
         return {**out, "difference": None, "note": "identical or empty selection: no evidence"}
-    z = a[np.random.default_rng(seed).integers(0, len(a), (paths, len(a)))].sum(1)
+    z = a[np.random.default_rng(seed).integers(0, len(a), (ev["criteria"]["bootstrap_paths"], len(a)))].sum(1)
     z = z[(z[:, 1] > 0) & (z[:, 3] > 0)]
     diff = z[:, 0] / z[:, 1] - z[:, 2] / z[:, 3]
+    lo, hi = float(np.quantile(diff, .025)), float(np.quantile(diff, .975))
+    need = ev["incremental"]["min_rejected"]
     return {**out, "kept_mean_r": float(a[:, 0].sum() / nk), "rejected_mean_r": float(a[:, 2].sum() / nr),
-            "difference": float(a[:, 0].sum() / nk - a[:, 2].sum() / nr),
-            "lo": float(np.quantile(diff, .025)), "hi": float(np.quantile(diff, .975))}
+            "difference": float(a[:, 0].sum() / nk - a[:, 2].sum() / nr), "lo": lo, "hi": hi,
+            "note": (f"inconclusive: only {nr} rejected, {need} needed" if nr < need else "the filter removes losing trades"
+                     if lo > 0 else "the filter removes winning trades" if hi < 0 else "no meaningful difference shown")}
 
 
 def trades_needed(edge_r: float, sd_r: float, t: float = 2.0) -> int:

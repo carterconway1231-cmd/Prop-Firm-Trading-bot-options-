@@ -3,9 +3,11 @@ from datetime import date
 import numpy as np
 import pytest
 
+import reference
+
 from amtflow import backtest, stats, synthetic
 from amtflow import calendar as cal
-from amtflow.config import evaluation, instrument, load
+from amtflow.config import DIR, evaluation, instrument, load
 from amtflow.observer import compare, replay
 from amtflow.profile import Levels
 from amtflow.signals import VARIATIONS, Opportunity
@@ -76,6 +78,77 @@ def test_breakeven_variant():
     cfg["exits"]["breakeven_at_r"] = 1.0
     r = sim([(0, 996, 997), (5, 984, 985), (9, 995, 996)], [(30, 990, 1, 1)], cfg=cfg)
     assert r.exit_reason == "breakeven" and r.exit == 997
+
+
+def window(t, a, b):
+    i, j = np.searchsorted(t.t_ts, [a, b])
+    k, m = np.searchsorted(t.q_ts, [a, b])
+    return Tape(t.symbol, t.day, t.t_ts[i:j], t.t_px[i:j], t.t_sz[i:j], t.t_side[i:j], t.q_ts[k:m], t.q_bid[k:m], t.q_ask[k:m])
+
+
+FILL_CONFIGS = ["baseline", "stop_trigger_trade", "breakeven_1r", "partial_1r", "delta_trail", "node_target",
+                "candle_poc_entry", "full_rotation", "stop_fixed_40", "time_exit_15"]
+MUST_SEE = {"baseline": {"stop", "target", "time", "spread", "target already passed"}, "breakeven_1r": {"breakeven", "stop", "target"},
+            "partial_1r": {"target+stop", "stop+stop", "target+target"}, "delta_trail": {"trail", "stop"},
+            "node_target": {"no node ahead", "target", "stop"},
+            "candle_poc_entry": {"limit not filled", "candle POC is not a retrace", "stop", "target"}}
+
+
+@pytest.mark.parametrize("name", FILL_CONFIGS)
+def test_fills_match_a_second_simulator(name):
+    cfg = load(DIR / "experiments" / f"{name}.toml") if name != "baseline" else load()
+    rng, seen, n = np.random.default_rng(5), set(), 0
+    for seed in range(4):
+        t = synthetic.session(D, seed=seed, per_second=1 + seed)
+        wide = rng.random(len(t.q_ts)) < .02                              # some spreads too wide to trade
+        t.q_ask = t.q_ask + wide * 6
+        for _ in range(40):
+            k = int(rng.integers(500, len(t.t_ts) - 2))
+            dec = int(cal.ns(D, "09:30") + (t.t_ts[k] - cal.ns(D, "09:30")) // (60 * S) * 60 * S)
+            side, setup = int(rng.choice([-1, 1])), str(rng.choice(["A", "B", "C"]))
+            now = int(t.t_px[np.searchsorted(t.t_ts, dec) - 1])
+            o = Opportunity("VAH", 0, side, dec, dec, setup, now - side * int(rng.integers(4, 60)), now, {},
+                            candle_poc=now - side * int(rng.integers(0, 12)))
+            far = now + side * int(rng.integers(-10, 150))
+            nodes = tuple(sorted(int(v) for v in now + rng.integers(-90, 90, 3)))
+            lv = Levels(far, max(far, now + 40), min(far, now - 40), 1, hvn=nodes)
+            got = backtest.simulate(t, lv, o, "x", cfg, NQ)
+            ref = reference.fill(window(t, dec - 10 * S, dec + 2300 * S), lv, o, cfg, cal.ns(D, "15:55"))
+            if isinstance(got, str):
+                assert got == ref
+                seen.add(got)
+            else:
+                assert (got.entry_ts, got.entry, got.stop, got.target, got.exit_ts, got.exit, got.exit_reason, got.gross_ticks) == ref
+                seen.add(got.exit_reason)
+                n += 1
+    assert n > 40 and MUST_SEE.get(name, {"stop"}) <= seen, (n, seen)
+
+
+def test_run_files_equals_memory_and_parallel(tmp_path):
+    d = synthetic.days(4, seed=90, per_second=4, pull=0.0005) + synthetic.days(2, root="ES", seed=1)
+    for t in d:
+        t.save(tmp_path / f"{t.symbol}_{t.day}.npz")
+    a = backtest.run(list(zip(d[:4], d[1:4])), CFG, NQ)
+    files = list(tmp_path.glob("*.npz"))
+    b, c = (backtest.run_files(files, CFG, NQ, workers=w) for w in (1, 2))
+    assert a == b == c and len(a["days"]) == 3 and a["days"][0]["opportunities"]
+    assert a["days"][0]["tags"]["volatility"] == "unknown"
+    late = synthetic.session(date(2026, 8, 24), "NQU6")
+    late.save(tmp_path / "late.npz")
+    from amtflow.tape import LockedDataError
+    with pytest.raises(LockedDataError):
+        backtest.run_files(tmp_path.glob("*.npz"), CFG, NQ)
+
+
+def test_walk_forward_picks_on_training_days_only():
+    class T:
+        def __init__(self, day, variation, r):
+            self.day, self.setup, self.variation, self.r = day, "B", variation, r
+    days = [str(date.fromordinal(date(2023, 1, 1).toordinal() + i)) for i in range(60)]
+    tr = [T(d, "good_then_bad", 1.0 if i < 20 else -1.0) for i, d in enumerate(days)] + [T(d, "flat", 0.1) for d in days]
+    w = stats.walk_forward_select(tr, days, dict(train_days=20, test_days=20, min_train_trades=5))
+    assert [f["pick"] for f in w["folds"]] == ["B/good_then_bad", "B/flat"]
+    assert w["folds"][0]["test_r"] == -1.0 and w["trades"] == 40
 
 
 def pairs(n, **kw):
@@ -152,8 +225,23 @@ def test_bootstrap_detects_edge_and_respects_noise(result):
     flat = [T(d, r) for d, r in enumerate(rng.normal(-0.05, 1.2, 200))]
     days = [t.day for t in good]
     ok = stats.summary(good, days, 200, NQ, EV)
-    assert ok["expectancy_r"]["p"] < .001 and stats.verdict(ok, True, EV) == "PASS"
-    assert stats.verdict(stats.summary(flat, days, 200, NQ, EV), False, EV) != "PASS"
-    assert "INCONCLUSIVE" in stats.verdict(stats.summary(good[:50], days[:50], 50, NQ, EV), True, EV)
-    d = stats.incremental(good, {t.decision_ts for t in good}, 2000)
+    assert ok["expectancy_r"]["p"] < .001 and stats.verdict(ok, 300, True, EV) == "PASS"
+    assert stats.verdict(stats.summary(flat, days, 200, NQ, EV), 300, False, EV) != "PASS"
+    assert "INCONCLUSIVE" in stats.verdict(stats.summary(good[:50], days[:50], 50, NQ, EV), 300, True, EV)
+    assert "INCONCLUSIVE" in stats.verdict(ok, 299, True, EV)                     # too little development history
+    d = stats.incremental(good, {t.decision_ts for t in good}, EV)
     assert d["difference"] is None and "no evidence" in d["note"]
+
+
+def test_incremental_answers_the_section_7_question():
+    class T:
+        def __init__(self, d, r):
+            self.day, self.r, self.decision_ts = str(d), r, d
+    keep = set(range(300))
+    say = lambda kept, cut, n: stats.incremental([T(d, kept) for d in range(300)] + [T(300 + d, cut) for d in range(n)], keep, EV)
+    assert say(.2, -1, 80)["note"] == "the filter removes losing trades"
+    assert say(.2, 1, 80)["note"] == "the filter removes winning trades"
+    assert say(.2, -1, 49)["note"].startswith("inconclusive")
+    rng = np.random.default_rng(1)
+    same = [T(d, r) for d, r in enumerate(rng.normal(0, 1, 400))]
+    assert stats.incremental(same, keep, EV)["note"] == "no meaningful difference shown"

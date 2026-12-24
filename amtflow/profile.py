@@ -16,6 +16,7 @@ class Levels:
     volume: int
     symbol: str = ""
     day: str = ""
+    hvn: tuple[int, ...] = ()       # high-volume nodes; only the node_target experiment reads them
 
 
 def by_price(px: np.ndarray, sz: np.ndarray) -> tuple[int, np.ndarray]:
@@ -43,23 +44,20 @@ def value_area(lo: int, vol: np.ndarray, pct: float = 0.70) -> tuple[int, int, i
 
 def levels(t: Tape, pct: float = 0.70) -> Levels:
     """Frozen levels for the NEXT session. Refuses an incomplete or invalid session."""
-    v = validate(t)
-    if not v["ok_profile"]:
-        raise DataError(f"{t.symbol} {t.day}: {v['errors']}")
-    lo, vol = by_price(t.t_px, t.t_sz)
-    poc, vah, val = value_area(lo, vol, pct)
-    return Levels(poc, vah, val, int(vol.sum()), t.symbol, str(t.day))
+    return composite([t], pct)
 
 
 def composite(tapes: list[Tape], pct: float = 0.70) -> Levels:
-    """Research variant (spec section 4): several complete sessions of the SAME contract."""
+    """Levels from several complete sessions of the SAME contract. The baseline uses exactly one."""
     if len({t.symbol for t in tapes}) != 1:
         raise DataError("composite profile across different contracts")
     for t in tapes:
-        levels(t, pct)
+        v = validate(t)
+        if not v["ok_profile"]:
+            raise DataError(f"{t.symbol} {t.day}: {v['errors']}")
     lo, vol = by_price(np.concatenate([t.t_px for t in tapes]), np.concatenate([t.t_sz for t in tapes]))
     poc, vah, val = value_area(lo, vol, pct)
-    return Levels(poc, vah, val, int(vol.sum()), tapes[0].symbol, str(tapes[-1].day))
+    return Levels(poc, vah, val, int(vol.sum()), tapes[-1].symbol, str(tapes[-1].day), tuple(nodes(lo, vol)[0]))
 
 
 def nodes(lo: int, vol: np.ndarray, width: int = 8) -> tuple[list[int], list[int]]:

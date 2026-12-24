@@ -86,3 +86,118 @@ def signals(trades, vah, val, open_ns, minutes=390):
 
 def frame(t):
     return pd.DataFrame(dict(ts=t.t_ts, px=t.t_px, sz=t.t_sz, side=t.t_side.astype(int)))
+
+
+def fill(tape, lv, o, cfg, end_flat_ns):
+    """A second fill simulator: walks every quote and trade in time order, one long/short case at a time.
+
+    Returns a refusal, or (entry time, entry, first stop, target, exit time, exit, reason, gross ticks)."""
+    x, e = cfg["execution"], cfg["exits"]
+    long = o.side == 1
+    arrive = o.decision_ts + x["latency_ms"] * 1_000_000
+    if arrive >= end_flat_ns:
+        return "too late"
+    quotes = list(zip(tape.q_ts.tolist(), tape.q_bid.tolist(), tape.q_ask.tolist()))
+    trades = list(zip(tape.t_ts.tolist(), tape.t_px.tolist(), tape.t_sz.tolist(), tape.t_side.tolist()))
+    before = [q for q in quotes if q[0] <= arrive]
+    if not before or arrive - before[-1][0] > x["max_quote_age_ms"] * 1_000_000:
+        return "stale quote"
+    _, bid, ask = before[-1]
+    if not 0 < ask - bid <= x["max_spread_ticks"]:
+        return "spread"
+    behind = o.extreme - 1 if long else o.extreme + 1
+    if x["entry"] == "candle_poc":
+        want = o.candle_poc
+        if (long and ask <= want) or (not long and bid >= want):
+            return "candle POC is not a retrace"
+        until, filled = min(arrive + x["entry_wait_minutes"] * 60 * S, end_flat_ns), None
+        for n, (ts, b, a) in enumerate(quotes):
+            if ts <= before[-1][0] and n < len(before):
+                continue
+            if ts >= until:
+                break
+            if (long and a <= want - 1) or (not long and b >= want + 1):
+                filled = n
+                break
+            if (long and b <= behind) or (not long and a >= behind):
+                break
+        if filled is None:
+            return "limit not filled"
+        entry, arrive = want, quotes[filled][0]
+        later = quotes[filled:]
+    else:
+        entry = ask + 1 if long else bid - 1
+        later = quotes[len(before):]
+    if e["stop_mode"] == "fixed":
+        stop = entry - e["stop_fixed_ticks"] if long else entry + e["stop_fixed_ticks"]
+    else:
+        stop = behind
+    if (long and entry <= stop) or (not long and entry >= stop):
+        return "already through stop"
+    if x["entry"] == "market" and ((long and bid <= stop) or (not long and ask >= stop)):
+        return "already through stop"
+    risk = abs(entry - stop)
+    if e["target_mode"] == "node":
+        nodes = [p for p in lv.hvn if (p - entry if long else entry - p) >= risk * e["node_min_r"]]
+        if not nodes:
+            return "no node ahead"
+        target = min(nodes) if long else max(nodes)
+    elif o.setup == "C":
+        target = entry + 2 * risk if long else entry - 2 * risk
+    elif e["target_mode"] == "opposite_edge":
+        target = lv.vah if long else lv.val
+    else:
+        target = lv.poc
+    if (long and target <= entry) or (not long and target >= entry):
+        return "target already passed"
+    goals = [target]
+    if e["partial_at_r"]:
+        half = entry + risk if long else entry - risk               # 1R
+        goals = [min(half, target) if long else max(half, target), target]
+    out_at = min(arrive + e["time_exit_minutes"] * 60 * S, end_flat_ns)
+    stream = {}
+    for ts, b, a in later:
+        stream.setdefault(ts, ([], []))[0].append((b, a))
+    for t in trades:
+        if t[0] > arrive:
+            stream.setdefault(t[0], ([], []))[1].append(t[1])
+    first_stop, done, kind = stop, {}, "stop"
+    minute = arrive - arrive % (60 * S) + 60 * S                    # first whole minute after the entry
+    for ts in sorted(stream):
+        if ts > out_at:
+            break
+        while e["trail"] == "delta" and minute + 60 * S <= min(ts, out_at):
+            bar = [t for t in trades if minute <= t[0] < minute + 60 * S]
+            minute += 60 * S
+            d = sum(z * sd for _, _, z, sd in bar)
+            if bar and (d > 0 if long else d < 0):
+                new = min(t[1] for t in bar) - 1 if long else max(t[1] for t in bar) + 1
+                if (long and new > stop) or (not long and new < stop):
+                    stop, kind = new, "trail"
+        qs, prints = stream[ts]
+        at_limit = ts == out_at                     # a quote at the limit itself belongs to the time exit
+        stopped = any(p <= stop if long else p >= stop for p in prints)
+        reached, even = set(), False
+        if not at_limit:
+            for b, a in qs:
+                stopped |= x["stop_trigger"] == "trade_or_quote" and (b <= stop if long else a >= stop)
+                reached |= {g for g in goals if (b >= g + 1 if long else a <= g - 1)}
+                even |= bool(e["breakeven_at_r"]) and (b - entry if long else entry - a) >= risk * e["breakeven_at_r"]
+        for q in qs:
+            bid, ask = q
+        if stopped:
+            for g in goals:
+                done.setdefault(g, (ts, min(bid, stop) - 1 if long else max(ask, stop) + 1, kind))
+        for g in reached:
+            done.setdefault(g, (ts, g, "target"))
+        if len(done) == len(set(goals)):
+            break
+        if even and stop != entry:
+            stop, kind = entry, "breakeven"
+    late = [q for q in quotes if q[0] <= out_at + x["latency_ms"] * 1_000_000][-1]
+    for g in goals:
+        done.setdefault(g, (out_at + x["latency_ms"] * 1_000_000, late[1] - 1 if long else late[2] + 1,
+                            "time" if out_at < end_flat_ns else "session end"))
+    gain = [(done[g][1] - entry if long else entry - done[g][1]) for g in goals]
+    return (arrive, entry, first_stop, target, done[target][0], done[target][1], "+".join(done[g][2] for g in goals),
+            sum(gain) / len(gain))

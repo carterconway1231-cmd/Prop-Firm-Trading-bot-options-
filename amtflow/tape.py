@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -26,9 +26,18 @@ def check_lock(d: date, exam: bool, what: str) -> None:
         raise LockedDataError(f"{what}: {d} is inside the locked years (2025-26); exam=True needs Carter's OK")
 
 
+def window(day: date, kind: str = "rth") -> tuple[int, int]:
+    """Start and end of a session: regular hours, or the overnight session that leads into `day`."""
+    if kind == "overnight":
+        return cal.ns(day - timedelta(days=1), "18:00"), cal.ns(day, "09:30")
+    return cal.ns(day, "09:30"), cal.ns(day, "16:00")
+
+
 @dataclass
 class Tape:
-    """One regular session of one dated contract. Trades and quotes are each sorted by time."""
+    """One regular session of one dated contract. Trades and quotes are each sorted by time.
+
+    kind = "overnight" holds 18:00 the evening before to 09:30. Only the overnight-profile experiment may use it."""
     symbol: str
     day: date
     t_ts: np.ndarray
@@ -40,6 +49,7 @@ class Tape:
     q_ask: np.ndarray
     source: str = ""
     synthetic: bool = False
+    kind: str = "rth"
     meta: dict = field(default_factory=dict)
 
     def __post_init__(self):
@@ -50,14 +60,21 @@ class Tape:
     def save(self, path: str | Path) -> None:
         np.savez_compressed(path, **{k: getattr(self, k) for k in
                             ("t_ts", "t_px", "t_sz", "t_side", "q_ts", "q_bid", "q_ask")},
-                            info=np.array([self.symbol, str(self.day), self.source, str(self.synthetic)]))
+                            info=np.array([self.symbol, str(self.day), self.source, str(self.synthetic), self.kind]))
+
+    @staticmethod
+    def peek(path: str | Path) -> tuple[date, str, str]:
+        """(day, symbol, kind) without loading the ticks."""
+        with np.load(path, allow_pickle=False) as z:
+            sym, day, _, _, *kind = z["info"].tolist()
+        return date.fromisoformat(day), sym, *(kind or ["rth"])
 
     @classmethod
     def read(cls, path: str | Path) -> "Tape":
         with np.load(path, allow_pickle=False) as z:
-            sym, day, src, syn = z["info"].tolist()
+            sym, day, src, syn, *kind = z["info"].tolist()
             arr = {k: z[k] for k in z.files if k != "info"}
-        return cls(sym, date.fromisoformat(day), source=src, synthetic=syn == "True", **arr)
+        return cls(sym, date.fromisoformat(day), source=src, synthetic=syn == "True", kind=(kind or ["rth"])[0], **arr)
 
 
 def to_ticks(price: np.ndarray, tick: float) -> np.ndarray:
@@ -68,9 +85,9 @@ def to_ticks(price: np.ndarray, tick: float) -> np.ndarray:
     return r.astype(np.int64)
 
 
-def validate(t: Tape, max_gap_s: int = 60) -> dict:
+def validate(t: Tape) -> dict:
     """Checks a session. `ok_profile` = usable for a volume profile; `ok_signals` = usable for order flow too."""
-    o, c = cal.ns(t.day, "09:30"), cal.ns(t.day, "16:00")
+    (o, c), max_gap_s = window(t.day, t.kind), 60 if t.kind == "rth" else 900
     errors, warnings = [], []
     if not cal.is_session(t.day):
         errors.append("not an exchange session")
@@ -81,7 +98,7 @@ def validate(t: Tape, max_gap_s: int = 60) -> dict:
     if (np.diff(t.t_ts) < 0).any() or (np.diff(t.q_ts) < 0).any():
         errors.append("timestamps out of order")
     if t.t_ts[0] < o or t.t_ts[-1] >= c:
-        errors.append("trades outside 09:30-16:00 New York")
+        errors.append("trades outside " + ("09:30-16:00" if t.kind == "rth" else "18:00-09:30") + " New York")
     if (t.t_sz <= 0).any():
         errors.append("non-positive trade size")
     if not np.isin(t.t_side, (BUY, SELL, UNKNOWN)).all():

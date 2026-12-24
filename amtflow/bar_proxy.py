@@ -162,6 +162,10 @@ def report(rows: list[dict]) -> dict:
 
 if __name__ == "__main__":
     folder, dest = sys.argv[1:3]
-    res = report(study(load_days(folder)))
+    rows = study(load_days(folder))
+    res = report(rows)
+    if len(sys.argv) > 3:                       # final-split trades for python -m topstep_sim tradelog
+        final = rows[int(len(rows) * .8):]
+        Path(sys.argv[3]).write_text("date,pnl\n" + "".join(f"{r['day']},{t[0]:.2f}\n" for r in final for t in r["trades"]))
     Path(dest).write_text(json.dumps(res, indent=1))
     print(json.dumps(res, indent=1))

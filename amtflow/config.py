@@ -21,10 +21,15 @@ class Instrument:
 
 
 def load(path: str | Path = BASELINE) -> dict:
-    """Read a config. An experiment file only lists what it changes; the rest comes from the baseline."""
+    """Read a config. An experiment file only lists what it changes; the rest comes from the baseline.
+
+    Switches the baseline does not mention come from options.toml, where every one of them is off."""
     raw = Path(path).read_bytes()
     cfg = tomllib.loads(raw.decode())
-    if cfg["meta"].get("parent") == "baseline":
+    if cfg["meta"].get("parent") != "baseline":
+        for s, v in tomllib.loads((DIR / "options.toml").read_text()).items():
+            cfg[s] = {**v, **cfg[s]}
+    else:
         base = load()
         changed = [(s, k) for s, v in cfg.items() if s != "meta" for k in v]
         for s, k in changed:

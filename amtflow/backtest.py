@@ -1,15 +1,20 @@
 """Event-driven execution simulator on real quotes. One contract, one position, pessimistic fills."""
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass
+from datetime import date
+from itertools import chain
+from multiprocessing import get_context
 
 import numpy as np
 
 from . import calendar as cal
-from .config import Instrument
-from .profile import Levels
-from .signals import Opportunity, run_tape
-from .tape import Tape
+from .config import DIR, Instrument
+from .orderflow import MIN
+from .profile import Levels, by_price, composite, shape
+from .signals import VARIATIONS, Opportunity, run_tape
+from .tape import DataError, Tape, check_lock, validate
 
 MS = 1_000_000
 
@@ -31,7 +36,7 @@ class Trade:
     exit: int
     exit_reason: str
     risk_ticks: int
-    gross_ticks: int
+    gross_ticks: float          # half ticks are possible only with a partial exit
     net: float                  # dollars per contract after fees
     r: float                    # net / (initial price risk in dollars)
     mae_ticks: int
@@ -40,6 +45,18 @@ class Trade:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+EVENT_YEARS = ("2021", "2024")      # what config/events.csv covers
+
+
+def events() -> dict[str, str]:
+    """{day: "CPI" | "FOMC" | "NFP"} from the BLS and Fed schedules in config/events.csv."""
+    out = {}
+    for line in (DIR / "events.csv").read_text().splitlines()[1:]:
+        d, _, kind = line.split(",")
+        out[d] = f"{out[d]}+{kind}" if d in out else kind
+    return out
 
 
 def _quote_at(t: Tape, ts: int) -> int:
@@ -60,9 +77,64 @@ def _vol_ticks(t: Tape, ts: int, minutes: int = 14) -> float:
     return float((np.maximum.reduceat(t.t_px[a:b], i) - np.minimum.reduceat(t.t_px[a:b], i)).mean())
 
 
+def _first(cond: np.ndarray, ts: np.ndarray) -> int | None:
+    k = np.flatnonzero(cond)
+    return int(ts[k[0]]) if len(k) else None
+
+
+def _rest(t: Tape, o: Opportunity, i: int, at: int, flat: int, cfg: dict) -> tuple[int, int, int] | str:
+    """Experiment entry = "candle_poc": (fill time, quote index, price) of a limit order, or why it never filled.
+
+    Filled only when the executable quote trades one tick through it. Cancelled when the stop level trades first."""
+    x, s, p = cfg["execution"], o.side, o.candle_poc
+    near, far = (t.q_ask, t.q_bid) if s > 0 else (t.q_bid, t.q_ask)
+    if p is None or s * (int(near[i]) - p) < 1:
+        return "candle POC is not a retrace"
+    end = min(at + x["entry_wait_minutes"] * 60_000 * MS, flat)
+    j = int(np.searchsorted(t.q_ts, end, side="left"))
+    k = np.flatnonzero(s * near[i + 1:j] <= s * p - x["target_through_ticks"])
+    dead = np.flatnonzero(s * far[i + 1:j] <= s * (o.extreme - s * cfg["exits"]["stop_offset_ticks"]))
+    if not len(k) or (len(dead) and dead[0] < k[0]):
+        return "limit not filled"
+    n = i + 1 + int(k[0])
+    return int(t.q_ts[n]), n, p
+
+
+def _trail(t: Tape, s: int, at: int, limit: int, stop: int, offset: int) -> list[tuple[int, int]]:
+    """Experiment trail = "delta": [(time, stop)] after each full minute whose delta favours the trade. Only tightens."""
+    out, m = [], (at // MIN + 1) * MIN
+    while m + MIN <= limit:
+        a, b = np.searchsorted(t.t_ts, [m, m + MIN])
+        m += MIN
+        if b > a and s * int((t.t_sz[a:b] * t.t_side[a:b]).sum()) > 0:
+            new = s * int((s * t.t_px[a:b]).min()) - s * offset
+            if s * (new - stop) > 0:
+                stop = new
+                out.append((m - 1, stop))
+    return out
+
+
+def _target(lv: Levels, setup: str, s: int, entry: int, risk: int, e: dict) -> int | None:
+    mode = e["target_mode"]
+    if mode == "node":
+        ahead = [p for p in lv.hvn if s * (p - entry) >= e["node_min_r"] * risk]
+        return min(ahead, key=lambda p: s * p) if ahead else None
+    if setup == "C" or mode == "r":
+        return entry + s * round(e["continuation_r"] * risk)
+    if mode == "opposite_edge":
+        return lv.val if s < 0 else lv.vah
+    if mode == "baseline":
+        return lv.poc
+    raise ValueError(mode)
+
+
 def simulate(t: Tape, lv: Levels, o: Opportunity, variation: str, cfg: dict, ins: Instrument) -> Trade | str:
     """Trade one signal; returns the Trade, or the reason it was skipped."""
     x, e, s = cfg["execution"], cfg["exits"], o.side
+    if x["stop_trigger"] not in ("trade_or_quote", "trade") or x["entry"] not in ("market", "candle_poc"):
+        raise ValueError((x["stop_trigger"], x["entry"]))
+    if e["trail"] not in ("none", "delta"):
+        raise ValueError(e["trail"])
     at = o.decision_ts + x["latency_ms"] * MS
     flat = cal.ns(t.day, cfg["session"]["flatten"])
     if at >= flat:
@@ -72,7 +144,14 @@ def simulate(t: Tape, lv: Levels, o: Opportunity, variation: str, cfg: dict, ins
         return "stale quote"
     if not _valid(t, i, x):
         return "spread"
-    entry = int(t.q_ask[i] if s > 0 else t.q_bid[i]) + s * x["entry_slippage_ticks"]
+    market = x["entry"] == "market"
+    if market:
+        entry, qa = int(t.q_ask[i] if s > 0 else t.q_bid[i]) + s * x["entry_slippage_ticks"], i + 1
+    else:
+        got = _rest(t, o, i, at, flat, cfg)
+        if isinstance(got, str):
+            return got
+        at, qa, entry = got                                     # the quote that fills it can already be the stop
 
     if e["stop_mode"] == "structural":
         stop = o.extreme - s * e["stop_offset_ticks"]
@@ -84,75 +163,79 @@ def simulate(t: Tape, lv: Levels, o: Opportunity, variation: str, cfg: dict, ins
         raise ValueError(e["stop_mode"])
     risk = s * (entry - stop)
     exit_side = t.q_bid if s > 0 else t.q_ask
-    if risk <= 0 or s * (int(exit_side[i]) - stop) <= 0:
+    if risk <= 0 or (market and s * (int(exit_side[i]) - stop) <= 0):
         return "already through stop"
-    if e["target_mode"] == "opposite_edge" and o.setup != "C":
-        target = lv.val if s < 0 else lv.vah
-    elif o.setup == "C" or e["target_mode"] == "r":
-        target = entry + s * round(e["continuation_r"] * risk)
-    else:
-        target = lv.poc
+    target = _target(lv, o.setup, s, entry, risk, e)
+    if target is None:
+        return "no node ahead"
     if s * (target - entry) < 1:
         return "target already passed"
 
-    # Everything strictly after entry, up to the time exit.
+    # Everything after entry, up to the time exit.
     limit = min(at + e["time_exit_minutes"] * 60_000 * MS, flat)
-    qa, qb = i + 1, int(np.searchsorted(t.q_ts, limit, side="left"))
+    qb = int(np.searchsorted(t.q_ts, limit, side="left"))
     ta, tb = np.searchsorted(t.t_ts, [at, limit], side="right")
+    qts, tts = t.q_ts[qa:qb], t.t_ts[ta:tb]
     ex = s * exit_side[qa:qb]                                   # exit-side quote, higher is better
     tp = s * t.t_px[ta:tb]
-    be = e["breakeven_at_r"]
-    stop0, moved = stop, None
-    if be > 0:
-        hit = np.flatnonzero(ex - s * entry >= be * risk)
-        moved = int(t.q_ts[qa + hit[0]]) if len(hit) else None
 
-    def first(cond, ts):
-        k = np.flatnonzero(cond)
-        return int(ts[k[0]]) if len(k) else None
-    qts, tts = t.q_ts[qa:qb], t.t_ts[ta:tb]
-    q_lvl = np.full(len(ex), s * stop0) if moved is None else np.where(qts > moved, s * entry, s * stop0)
-    t_lvl = np.full(len(tp), s * stop0) if moved is None else np.where(tts > moved, s * entry, s * stop0)
-    hits = [v for v in (first(ex <= q_lvl, qts), first(tp <= t_lvl, tts)) if v is not None]
-    stop_ts = min(hits) if hits else None                       # trade print or executable quote, whichever is first
-    tgt_ts = first(ex >= s * target + x["target_through_ticks"], qts)
+    # The stop as a schedule: levels[k] holds after steps[k - 1] and up to steps[k].
+    moves = _trail(t, s, at, limit, stop, e["stop_offset_ticks"]) if e["trail"] == "delta" else []
+    if e["breakeven_at_r"] > 0 and (moved := _first(ex - s * entry >= e["breakeven_at_r"] * risk, qts)) is not None:
+        moves = [(moved, entry)]
+    steps, lvls = np.array([m[0] for m in moves], np.int64), np.array([stop, *(m[1] for m in moves)], np.int64)
 
-    if stop_ts is not None and (tgt_ts is None or stop_ts <= tgt_ts):       # tie: the stop wins
-        lvl = entry if moved is not None and stop_ts > moved else stop0
-        j = _quote_at(t, stop_ts)
-        px = min(s * int(exit_side[j]), s * lvl) - x["stop_slippage_ticks"]  # a gap fills at the worse quote
-        out_ts, out_px, why = stop_ts, s * px, "breakeven" if lvl != stop0 else "stop"
-    elif tgt_ts is not None:
-        out_ts, out_px, why = tgt_ts, target, "target"
-    else:
+    def level(ts):
+        return lvls[np.searchsorted(steps, ts, side="left")]
+    hits = [_first(tp <= s * level(tts), tts)]                  # a trade print, or
+    if x["stop_trigger"] == "trade_or_quote":
+        hits.append(_first(ex <= s * level(qts), qts))          # the executable quote, whichever is first
+    stop_ts = min((h for h in hits if h is not None), default=None)
+
+    def leave(target) -> tuple[int, int, str]:
+        tgt_ts = _first(ex >= s * target + x["target_through_ticks"], qts)
+        if stop_ts is not None and (tgt_ts is None or stop_ts <= tgt_ts):   # tie: the stop wins
+            lvl = int(level(stop_ts))
+            px = min(s * int(exit_side[_quote_at(t, stop_ts)]), s * lvl) - x["stop_slippage_ticks"]  # a gap fills at the quote
+            return stop_ts, s * px, "stop" if lvl == stop else "breakeven" if e["breakeven_at_r"] > 0 else "trail"
+        if tgt_ts is not None:
+            return tgt_ts, target, "target"
         j = _quote_at(t, limit + x["latency_ms"] * MS)
-        out_ts = max(int(t.q_ts[j]), limit + x["latency_ms"] * MS)
-        out_px = int(exit_side[j]) - s * x["exit_slippage_ticks"]
-        why = "time" if limit < flat else "session end"
-    path = ex[: int(np.searchsorted(qts, out_ts, side="right"))]
+        return (max(int(t.q_ts[j]), limit + x["latency_ms"] * MS), int(exit_side[j]) - s * x["exit_slippage_ticks"],
+                "time" if limit < flat else "session end")
+
+    out_ts, out_px, why = leave(target)
     gross = s * (out_px - entry)
+    if e["partial_at_r"] > 0:
+        early = min(entry + s * round(e["partial_at_r"] * risk), target, key=lambda p: s * p)
+        _, px1, why1 = leave(early)
+        gross, why = (gross + s * (px1 - entry)) / 2, f"{why1}+{why}"
+    path = ex[: int(np.searchsorted(qts, out_ts, side="right"))]
     worst = min([gross, 0] + ([int(path.min()) - s * entry] if len(path) else []))
     best = max([gross, 0] + ([int(path.max()) - s * entry] if len(path) else []))
     net = gross * ins.tick_value - ins.fee_rt
-    return Trade(t.symbol, str(t.day), o.setup, variation, o.level, s, o.decision_ts, at, entry, stop0, target,
+    return Trade(t.symbol, str(t.day), o.setup, variation, o.level, s, o.decision_ts, at, entry, stop, target,
                  int(out_ts), out_px, why, risk, gross, net, net / (risk * ins.tick_value), worst, best, t.synthetic)
 
 
 def run_day(t: Tape, lv: Levels, cfg: dict, ins: Instrument, opps: list[Opportunity] | None = None) -> dict:
-    """All 21 combinations on one day, each as its own account with the baseline day limits."""
+    """All 21 combinations (plus research candidates) on one day, each as its own account with the baseline day limits."""
     opps = run_tape(t, lv, cfg) if opps is None else opps
     lim, trades, skips = cfg["limits"], [], {}
     for setup in "ABC":
         mine = [o for o in opps if o.setup == setup]
-        for v in (mine[0].signals if mine else ()):
+        names = [*VARIATIONS, *(x for x in {k: 0 for o in mine for k in o.extra})]
+        for v in names if mine else ():
             busy, n, losses = 0, 0, 0
             for o in mine:
-                if not o.signals[v]:
+                if not (o.signals.get(v) or o.extra.get(v)):
                     continue
                 why = ("ambiguous" if o.ambiguous else "position open" if o.decision_ts < busy else
                        "daily entries" if n >= lim["max_entries_per_day"] else
                        "daily losses" if losses >= lim["max_losses_per_day"] else "")
-                r = why or simulate(t, lv, o, v, cfg, ins)
+                r = why or simulate(t, o.lv or lv, o, v, cfg, ins)
+                if r == "limit not filled":                     # a resting order counts as an active entry
+                    busy = o.decision_ts + cfg["execution"]["entry_wait_minutes"] * MIN
                 if isinstance(r, str):
                     skips[(setup, v, r)] = skips.get((setup, v, r), 0) + 1
                     continue
@@ -161,24 +244,85 @@ def run_day(t: Tape, lv: Levels, cfg: dict, ins: Instrument, opps: list[Opportun
     return {"day": str(t.day), "opportunities": opps, "trades": trades, "skips": skips}
 
 
+def run_pair(prev: Tape | list[Tape], cur: Tape, cfg: dict, ins: Instrument) -> dict:
+    """One day traded from the preceding session's frozen levels, or {"day", "excluded": reason}.
+
+    `prev` is one tape, or for the composite experiment the last N tapes in order."""
+    prev = prev if isinstance(prev, list) else [prev]
+    ok, why = cal.baseline_eligible(cur.day)
+    kind = cfg["profile"]["source"]
+    want = [cur.day if kind == "overnight" else cal.step(cur.day, -1)]
+    while len(want) < len(prev):
+        want.insert(0, cal.step(want[0], -1))
+    if ok and [(p.day, p.kind) for p in prev] != [(d, kind) for d in want]:
+        ok, why = False, "previous tape is not the preceding session"
+    if ok and {p.symbol for p in prev} != {cur.symbol}:
+        ok, why = False, "different contracts"
+    if ok:
+        bad = [f"previous: {e}" for p in prev if not (a := validate(p))["ok_profile"] for e in a["errors"]]
+        bad += [] if (b := validate(cur))["ok_signals"] else b["errors"]
+        ok, why = not bad, "; ".join(bad)
+    if not ok:
+        return {"day": str(cur.day), "excluded": why}
+    lv = composite(prev, cfg["profile"]["value_area_pct"])
+    first, last = int(cur.t_px[0]), prev[-1]
+    return {**run_day(cur, lv, cfg, ins), "prior_range": int(last.t_px.max() - last.t_px.min()), "value": (lv.val, lv.vah),
+            "tags": {"open": "above value" if first > lv.vah else "below value" if first < lv.val else "inside value",
+                     "prior_shape": shape(*by_price(last.t_px, last.t_sz))}}
+
+
+def _collect(results, cfg: dict, ins: Instrument) -> dict:
+    """Adds the context that needs earlier days. Every tag is known before that day's open."""
+    days, excluded, news = [], [], events()
+    for r in results:
+        if "excluded" in r:
+            excluded.append((r["day"], r["excluded"]))
+            continue
+        # Yesterday's range against the median of the 20 before it.
+        past = [d["prior_range"] for d in days[-20:]]
+        r["tags"]["volatility"] = "unknown" if len(past) < 10 else "high" if r["prior_range"] > np.median(past) else "low"
+        # Did value move? Both edges of the last value area against the one before it.
+        y = days[-1] if days and days[-1]["day"] == str(cal.step(date.fromisoformat(r["day"]), -1)) else None
+        up = [np.sign(a - b) for a, b in zip(r["value"], y["value"])] if y else None
+        r["tags"]["value_migration"] = "unknown" if not y else {2: "up", -2: "down"}.get(int(sum(up)), "balance")
+        r["tags"]["news"] = news.get(r["day"], "none" if EVENT_YEARS[0] <= r["day"][:4] <= EVENT_YEARS[1] else "unknown")
+        days.append(r)
+    return {"days": days, "excluded": excluded, "config": cfg["meta"], "instrument": ins.symbol}
+
+
 def run(pairs, cfg: dict, ins: Instrument) -> dict:
     """pairs: iterable of (previous session Tape, session Tape). Same dated contract is mandatory."""
-    from .profile import levels
-    from .tape import validate
-    days, excluded = [], []
-    for prev, cur in pairs:
-        ok, why = cal.baseline_eligible(cur.day)
-        if ok and prev.day != cal.step(cur.day, -1):
-            ok, why = False, "previous tape is not the preceding session"
-        if ok and prev.symbol != cur.symbol:
-            ok, why = False, "different contracts"
-        if ok:
-            bad = validate(prev)["errors"] if not validate(prev)["ok_profile"] else []
-            v = validate(cur)
-            bad += [] if v["ok_signals"] else v["errors"]
-            ok, why = not bad, "; ".join(bad)
-        if not ok:
-            excluded.append((str(cur.day), why))
+    return _collect((run_pair(p, c, cfg, ins) for p, c in pairs), cfg, ins)
+
+
+def _file_pair(job) -> dict:
+    prev, cur, cfg, ins = job
+    return run_pair([Tape.read(p) for p in prev], Tape.read(cur), cfg, ins)
+
+
+def run_files(paths, cfg: dict, ins: Instrument, exam: bool = False, workers: int = 1, only: set | None = None) -> dict:
+    """Backtest saved tapes, optionally only the days in `only`. Each worker holds just the sessions of one day."""
+    seen = sorted((*Tape.peek(p), str(p)) for p in paths)
+    seen = [f for f in seen if f[1][:-2] == ins.symbol]
+    if len({(f[0], f[2]) for f in seen}) != len(seen):
+        raise DataError("two tapes for the same market and session")
+    for d, sym, *_ in seen:
+        check_lock(d, exam, sym)
+    found, night = [f for f in seen if f[2] == "rth"], {f[0]: f[3] for f in seen if f[2] == "overnight"}
+    n, over = cfg["profile"]["sessions"], cfg["profile"]["source"] == "overnight"
+    early, jobs = [], []
+    for k in range(1, len(found)):
+        d, _, _, path = found[k]
+        if only is not None and str(d) not in only:
             continue
-        days.append(run_day(cur, levels(prev, cfg["profile"]["value_area_pct"]), cfg, ins))
-    return {"days": days, "excluded": excluded, "config": cfg["meta"], "instrument": ins.symbol}
+        # Days without the needed history stay listed as excluded, so every configuration splits the same calendar.
+        if over and d not in night:
+            early.append({"day": str(d), "excluded": "no overnight tape"})
+        elif k < n:
+            early.append({"day": str(d), "excluded": f"fewer than {n} earlier sessions"})
+        else:
+            jobs.append(([night[d]] if over else [f[3] for f in found[k - n:k]], path, cfg, ins))
+    if workers == 1:
+        return _collect(chain(early, map(_file_pair, jobs)), cfg, ins)
+    with ProcessPoolExecutor(workers, mp_context=get_context("spawn")) as pool:
+        return _collect(chain(early, pool.map(_file_pair, jobs)), cfg, ins)

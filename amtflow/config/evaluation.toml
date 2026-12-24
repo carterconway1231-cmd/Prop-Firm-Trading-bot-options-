@@ -20,3 +20,9 @@ max_best3_share = 0.50      # best 3 days may carry at most this share of net pr
 [incremental]
 # Reward vs Price control: paired by opportunity, day-clustered. Reward must beat the trades it rejects.
 min_rejected = 50
+
+[walk_forward]
+# Pick the best combination on the training days, then trade it on the next test days. Repeats through the sample.
+train_days = 120
+test_days = 40
+min_train_trades = 20

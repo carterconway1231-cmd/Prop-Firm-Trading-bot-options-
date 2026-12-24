@@ -1,0 +1,6 @@
+# One change from the frozen baseline.
+[meta]
+parent = "baseline"
+name = "developing_60"
+[profile]
+developing_after_min = 60
