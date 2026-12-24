@@ -80,29 +80,40 @@ def _load(pnl, dates, names):
         if len(dates) != M.shape[0]:
             raise ValueError(f"{len(dates)} dates for {M.shape[0]} rows")
         d = _parse_dates(dates)
-        junk = sum(1 for x, v in zip(dates, d) if np.isnat(v) and not _row_marker(x))
+        junk = 0 if _row_numbers(dates) else sum(1 for x, v in zip(dates, d) if np.isnat(v) and not _row_marker(x))
     return M, d, list(names), junk
 
 
-MAX_ROW = 20_000   # 80 years of trading days; 2025+ starts at 20,089 in Unix days, 45,658 in Excel days, 250101 as yymmdd
+MAX_ROW = 10_000   # 40 years of trading days; 2025+ starts at 10125 as mmddyy, 20,089 in Unix days, 45,658 in Excel days
+
+
+def _row_numbers(dates):
+    """True for a table numbered 0, 1, 2, ... or 1, 2, 3, ...: that can't be a date column, however long it is."""
+    v = list(dates)
+    return all(isinstance(x, (int, np.integer)) and not isinstance(x, bool) for x in v) and v in (
+        list(range(len(v))), list(range(1, len(v) + 1)))
 
 
 def _row_marker(x):
-    """True for entries that plainly carry no date: blank, NaN/NaT/None, or a row number below MAX_ROW.
+    """True for entries that plainly carry no date: blank, NaN/NaT/None, or a row number below MAX_ROW that can't be a year.
     2026-12-21 (review blocker): anything else that doesn't parse as a date (epoch in an odd unit, tuples, junk
     text) may hide a 2025+ day, so undated=True no longer waves it through. 2026-12-24: the bound was 1,000,000,
-    which let 251112 (yymmdd) through as a row number."""
+    which let 251112 (yymmdd) through as a row number; so did 2025 (a bare year), 011526 and 10226 (mmddyy)."""
     if x is None:
         return True
     if isinstance(x, (bool, np.bool_)):
         return False
-    if isinstance(x, (int, np.integer)):
-        return 0 <= int(x) < MAX_ROW
     if isinstance(x, (float, np.floating)):
-        return (not np.isfinite(x) and np.isnan(x)) or (np.isfinite(x) and x == int(x) and 0 <= x < MAX_ROW)
+        if np.isnan(x):
+            return True
+        x = int(x) if np.isfinite(x) and x == int(x) else -1
     if isinstance(x, (str, np.str_)):
         t = str(x).strip()
-        return t.lower() in ("", "nan", "nat", "none") or (t.isdigit() and int(t) < MAX_ROW)
+        if t.lower() in ("", "nan", "nat", "none"):
+            return True
+        x = int(t) if t.isdigit() and str(int(t)) == t else -1            # 011526 is January 15, 2026
+    if isinstance(x, (int, np.integer)):
+        return 0 <= int(x) < MAX_ROW and not 1900 <= int(x) <= 2100
     return str(x) == "NaT"
 
 
