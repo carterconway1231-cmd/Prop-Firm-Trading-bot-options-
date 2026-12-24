@@ -21,8 +21,9 @@ python -m propbot lifecycle --splits dev,validation   # Step 6: Monte Carlo eval
 with a dev-gate candidate). Every research command takes `--end YYYY-MM-DD` and `--exam`.
 
 Real data goes in `data/<SYMBOL>.csv` with columns `timestamp,open,high,low,close,volume`,
-1-minute bars, timestamps in exchange time (CT for CME). You need at least 3 calendar years
-up to 2024-12-31 (see the lock below).
+1-minute bars, timestamps in exchange time (CT for CME) written with a four-digit year (`2024-11-12 08:30:00`).
+Shorter years are refused: `26-11-12` was read as 2012 and slipped past the lock. You need at least 3 calendar
+years up to 2024-12-31 (see the lock below).
 
 ## The 2025-26 lock
 
@@ -63,17 +64,20 @@ firm's written rules and set `placeholder = false` (Step 8) to get PASS or FAIL.
 | `propbot/data.py` | CSV loading, resampling, year splits, and the 2025-26 lock (`apply_lock`, default end 2024-12-31). |
 | `propbot/research.py` | Year splits, grid, per-market gate (every timeframe on that market must pass), locked validation/holdout per market with an access log, lifecycle verdict (NOT-EVALUATED on placeholder firm rules). |
 | `propbot/lifecycle.py` | Block-bootstrap Monte Carlo of evaluation then funded phase to N payouts, with trailing/static drawdown, daily limits, consistency and payout rules. |
-| `results/` | `trials.csv` (every trial ever run), `grid_summary.csv`, `candidates.json`, `access_log.csv`. |
+| `results/` | `trials.csv` (every trial ever run), `grid_summary.csv`, `candidates.json`. Not in git. |
+| `looks/` | `access_log.csv`: one line per look at a validation or holdout year. In git, so the count survives a fresh copy: commit it. |
 
 ## Guard rails built in
 
 * Validation and holdout refuse to run unless the params passed the dev gate and `protocol.toml`
-  is unchanged since the grid ran. Every look is logged and repeat looks print a warning.
+  is unchanged since the grid ran. Every look is logged in `looks/` and repeat looks print a warning. `lifecycle`
+  goes through the same check when `--splits` names one of these years.
 * The gate is judged per market: each market needs at least two timeframes, and every timeframe
   on it must have mean > 0, t above the threshold, and best-1%-day share < 50%. Other markets
   don't count for or against it.
 * Research reads data only up to 2024-12-31 unless `--exam` is given.
-* Placeholder firm rules give a NOT-EVALUATED lifecycle verdict, never PASS.
+* Placeholder firm rules give a NOT-EVALUATED lifecycle verdict, never PASS. So does a run in which too many funded
+  accounts end the horizon without being paid or breached.
 * The lifecycle sim applies each phase's own daily limits to the raw trade stream, and checks
   each trade's worst open P&L against the daily limit and drawdown floor.
 
@@ -111,7 +115,10 @@ both purchase paths (NAF $85 with DLL / Standard $49 + $149 activation), the XFA
 Consistency payout path, 50% of balance up to the cap, 90/10, MLL to $0 after the first payout, optional Back2Funded).
 
 Carter's gate (Prop-firm gate 2026-12-07, rule 5) is read as: P(pass on the FIRST attempt) > 70% and breach before the
-second payout < 30% per funded account. Futures-backtest input (mode c) waits for a futures data source; feed propbot
+second payout < 30% per funded account. An account that is still open without a second payout when the horizon ends has
+shown neither: the report prints their share, and the gate says PASS only if the limit would hold even if all of them
+breached later, otherwise `n/a`. The `+/-` next to a share is the simulation error only; it does not show how little a
+short trade log says about a strategy. Futures-backtest input (mode c) waits for a futures data source; feed propbot
 trade CSVs through `tradelog` meanwhile.
 
 ES orb_cloud re-run (2026-12-18): `examples/es_rerun_2026-12-18.py` / `.json`, page `examples/es_forward_page.html`.
