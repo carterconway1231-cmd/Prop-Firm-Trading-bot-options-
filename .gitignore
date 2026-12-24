@@ -2,3 +2,15 @@ data/*.csv
 __pycache__/
 .pytest_cache/
 results/
+.venv/
+# Licensed ticks, account limits, journals and reports never belong in a public repository
+*.npz
+*.parquet
+/tapes*/
+/levels*/
+/*.toml
+!/protocol.toml
+/*.json
+/*.jsonl
+/*.csv
+/*.html

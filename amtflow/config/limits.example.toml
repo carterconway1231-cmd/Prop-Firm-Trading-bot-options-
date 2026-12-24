@@ -1,0 +1,14 @@
+# Copy this file and fill in YOUR account's own written rules and the risk you decided on.
+# The zeros are refused on purpose: the bot never makes up a drawdown allowance or a risk budget.
+max_loss_per_trade = 0          # dollars you decide to risk on one trade, slippage and fees included
+max_daily_loss = 0              # dollars; stay inside the account's own daily limit
+max_contracts = 0
+trailing_drawdown = 0           # dollars between the highest end-of-day balance and the account's floor
+
+starting_balance = 0            # what the account shows on day one
+drawdown_locks_at = 0           # the floor stops rising at this balance; delete this line if it never stops
+
+# Research limits from the specification. Tighter is fine; looser is a new experiment.
+max_entries_per_day = 2
+max_losses_per_day = 2
+max_consecutive_losses = 4      # across days; then a person has to reset it

@@ -115,3 +115,37 @@ second payout < 30% per funded account. Futures-backtest input (mode c) waits fo
 trade CSVs through `tradelog` meanwhile.
 
 ES orb_cloud re-run (2026-12-18): `examples/es_rerun_2026-12-18.py` / `.json`, page `examples/es_forward_page.html`.
+
+# amtflow: Auction Market Theory, volume profile and order flow research
+
+A mechanical NQ strategy family (3 setups times 7 order-flow confirmations). Only real trades and quotes can judge it, and that history is not here yet, so
+**no edge has been shown.** Research and simulation: the package has no broker connection, no network code and no place for a key. Start with the
+[ranking](docs/amtflow/RANKING.md) and the [journal](docs/amtflow/JOURNAL.md).
+
+```bash
+pip install -r requirements-research.txt
+python -m pytest -q tests/amtflow
+python -m amtflow status                 # New York time, session, contract, next day the baseline may trade
+python -m amtflow backtest synthetic     # the whole report on made-up data: tests the software, proves nothing
+python -m amtflow backtest tapes/        # all 21 strategies; the last 20% of days stays sealed until --final
+```
+
+| Read | For |
+|---|---|
+| [SPEC](docs/amtflow/SPEC.md) | Every rule, fill assumption and pass criterion |
+| [JOURNAL](docs/amtflow/JOURNAL.md) | Every result, failed ones included, and every fault found |
+| [RANKING](docs/amtflow/RANKING.md) | What is worth testing first, and why nothing is ranked as robust |
+| [OPERATING](docs/amtflow/OPERATING.md) | Install, commands, observer, the simulated autonomous loop, component map |
+| [Topstep's automation rules](docs/topstep-rules-2026-12-24/automation-rules.md) | What a bot may do there, in short quotes with links |
+
+The playbook for trading by hand is personal and lives in the owner's private notes.
+
+| Code | What it does |
+|---|---|
+| `amtflow/signals.py`, `orderflow.py`, `profile.py` | Levels, footprint and the 21 signals, the same code for replay and live events |
+| `amtflow/backtest.py`, `report.py`, `stats.py`, `prop.py` | Fills, sealed split, day-by-day bootstrap, Holm correction, Topstep simulator |
+| `amtflow/adapters/mbo.py`, `tape.py`, `calendar.py` | Market-by-order import, data checks, sessions and rolls, the 2025-26 lock |
+| `amtflow/risk.py`, `execution/` | Risk engine, order manager, journal and the autonomous loop. Simulated or disabled only |
+| `amtflow/live.py`, `observer.py`, `dashboard.py` | Read-only observer, midpoint scoring, one-page dashboard |
+| `feed/topstepx.py` | The only network code: read-only TopstepX quotes and trades for the observer, on the owner's own computer. Never tried on the real service |
+| `amtflow/config/` | The frozen baseline (hash pinned by a test), the pass criteria, the forward-test rule and 24 one-change experiments |

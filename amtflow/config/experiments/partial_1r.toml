@@ -1,0 +1,6 @@
+# One change from the frozen baseline.
+[meta]
+parent = "baseline"
+name = "partial_1r"
+[exits]
+partial_at_r = 1.0

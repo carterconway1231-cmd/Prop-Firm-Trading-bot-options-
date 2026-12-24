@@ -1,0 +1,7 @@
+# Feeds print one aggressive order as several trades, one per price or per resting order. Joined, 40 lots mean 40 lots of one order.
+[meta]
+parent = "baseline"
+name = "large_trade_joined"
+
+[confirm]
+join_prints = true

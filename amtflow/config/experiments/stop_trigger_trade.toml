@@ -1,0 +1,6 @@
+# One change from the frozen baseline.
+[meta]
+parent = "baseline"
+name = "stop_trigger_trade"
+[execution]
+stop_trigger = "trade"

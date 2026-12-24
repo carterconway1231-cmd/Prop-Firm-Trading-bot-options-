@@ -1,0 +1,7 @@
+# One change from the frozen baseline.
+[meta]
+parent = "baseline"
+name = "stop_fixed_40"
+[exits]
+stop_mode = "fixed"
+stop_fixed_ticks = 40

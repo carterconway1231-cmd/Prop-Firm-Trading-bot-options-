@@ -1,0 +1,6 @@
+# One change from the frozen baseline.
+[meta]
+parent = "baseline"
+name = "large_trade_20"
+[confirm]
+large_trade_contracts = 20

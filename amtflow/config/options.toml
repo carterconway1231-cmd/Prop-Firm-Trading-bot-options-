@@ -1,0 +1,19 @@
+# Research switches the frozen baseline does not use. The values here mean OFF, which is exactly the baseline.
+# An experiment file turns ONE of them on.
+[profile]
+source = "rth"              # "overnight": levels from 18:00 the evening before to 09:30 (needs overnight tapes)
+sessions = 1                # 2 or more: composite profile of the last N complete sessions of the same contract
+developing_after_min = 0    # above 0: today's own profile so far, recomputed each minute, first used after this many minutes
+
+[confirm]
+decide = "close"            # "first_trade": decide at the first print where the whole rule holds
+join_prints = false         # true: prints with the same time and aggressor count as one transaction in the 40-lot test
+
+[execution]
+entry = "market"            # "candle_poc": rest a limit order at the confirmation minute's own point of control
+entry_wait_minutes = 5      # how long that order may rest
+
+[exits]
+partial_at_r = 0.0          # above 0: half the position leaves at this multiple of the risk (needs 2 contracts)
+trail = "none"              # "delta": after a minute whose delta favours the trade, stop 1 tick beyond its adverse extreme
+node_min_r = 1.0            # target_mode = "node": nearest high-volume node of the prior profile at least this far away
