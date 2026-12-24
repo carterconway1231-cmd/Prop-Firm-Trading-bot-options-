@@ -1,8 +1,22 @@
 # Statistical criteria, fixed on 2026-12-24 BEFORE any tick backtest was run.
 [split]
-development = 0.60
-validation = 0.20
-final = 0.20
+# 60 / 20 / 20 of the sessions from 2021-01-04 to 2024-12-31, as calendar dates, so that adding data later can never move a
+# sealed day into an open part. Everything after validation_until is sealed. If your data covers another range, change the
+# dates BEFORE the first backtest: the fingerprint in every report and in the log of looks shows it.
+development_from = 2021-01-04
+development_until = 2023-05-25
+validation_until = 2024-03-14
+
+[first_question]
+# Asked once and alone, on the development and validation days together: does the priority strategy make money after costs? Nothing in
+# the baseline was tuned on any day, so these days are a fair test for it, with about four times the trades of the final part. One
+# question needs no correction for 21 tries. Experiments never get this test, because they are picked by looking at those days.
+strategy = "B/price"
+market = "NQ"
+baseline = "ef476d3e15d9ee8ba587bc4ddc7389b29972a4d0b6fe8b39417cce82d7e7e4df"      # SHA-256 of the never-tuned baseline.toml
+min_coverage = 0.95         # share of the days it can trade that have usable data; asked before that, it would be asked repeatedly
+min_trades = 300
+min_days = 150              # days with at least one trade
 
 [minimum]
 trades_final = 100          # per variation, final split
@@ -10,16 +24,15 @@ days_final = 60             # days with at least one trade, final split
 trades_development = 300
 
 [criteria]
-family_size = 21            # setups x variations per instrument; Holm across the family
-alpha = 0.05
-bootstrap_paths = 20000     # day-level resampling
+alpha = 0.05                # Holm correction across the 21 setups x variations of a market, p = 1 below the minimum sample
+bootstrap_paths = 20000     # day-level resampling, studentized
 min_expectancy_r = 0.10     # after costs; thinner edges count as noise (vault research lesson 12-15)
 cost_stress_ticks = 2       # must still be positive with this many extra ticks per round turn
 max_best3_share = 0.50      # best 3 days may carry at most this share of net profit
 
 [incremental]
 # Reward vs Price control: paired by opportunity, day-clustered. Reward must beat the trades it rejects.
-min_rejected = 50
+min_each = 50               # kept and rejected trades
 
 [walk_forward]
 # Pick the best combination on the training days, then trade it on the next test days. Repeats through the sample.

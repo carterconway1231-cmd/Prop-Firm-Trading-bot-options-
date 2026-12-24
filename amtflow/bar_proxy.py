@@ -20,6 +20,8 @@ def load_days(folder: str, years=range(2015, 2025)) -> dict:
     if max(years) >= 2025:
         raise ValueError("2025-26 is locked")
     d = pd.concat(pd.read_parquet(Path(folder) / f"{y}.parquet") for y in years).drop_duplicates("timestamp")
+    if d.timestamp.max().year >= 2025:                          # whatever the file is called
+        raise ValueError("2025-26 is locked")
     ny = d.timestamp.dt.tz_localize("UTC").dt.tz_convert("America/New_York")
     m = (ny.dt.hour * 60 + ny.dt.minute - 570).to_numpy()
     keep = (m >= 0) & (m < 390)

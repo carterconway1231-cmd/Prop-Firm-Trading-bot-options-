@@ -6,8 +6,8 @@ import pytest
 
 from amtflow import __main__ as cli
 from amtflow import config, live, observer, profile, synthetic
-from amtflow.signals import candidates, run_tape
-from amtflow.tape import DataError
+from amtflow.signals import Opportunity, candidates, run_tape
+from amtflow.tape import DataError, LockedDataError
 
 CFG = config.load()
 
@@ -41,7 +41,19 @@ def test_observer_collects_then_observes_and_equals_replay(two, tmp_path):
     r = second.finish()
     opps = run_tape(b, profile.levels(a), CFG)
     assert opps and r["opportunities"] == [o.to_dict() for o in opps]
-    assert r["comparison"] == observer.compare(observer.replay(b, opps, CFG))
+    scores = observer.replay(b, opps, CFG)
+    assert r["comparison"] == {s: observer.compare([x for x in scores if x.setup == s]) for s in "BAC"}
+    fired = [o for o in opps if o.signals["price"]]
+    assert sum(c["price_all"]["signals"] for c in r["comparison"].values()) == len(fired) - r["ambiguous"] > 0
+    assert r["comparison"]["B"]["price_all"]["signals"] == sum(o.setup == "B" for o in fired) - r["ambiguous"]
+    assert r["thresholds_calibrated"] and r["excluded"] == ""
+
+
+def test_ambiguous_signals_are_counted_not_hidden():
+    sc = observer.MidpointScorer(CFG)
+    for amb in (True, False):
+        sc.add(Opportunity("VAH", 0, -1, 0, 0, "B", 0, 0, {"price": True, "reward": True}, ambiguous=amb))
+    assert (sc.ambiguous, len(sc.all)) == (1, 1)
 
 
 def test_incomplete_session_is_not_stored(two, tmp_path):
@@ -54,6 +66,19 @@ def test_incomplete_session_is_not_stored(two, tmp_path):
     assert r["profile"] == "" and not r["data"]["ok_profile"] and not list(tmp_path.iterdir())
 
 
+def test_an_incomplete_session_gets_no_verdict(two, tmp_path):
+    """The backtest leaves such a day out, so the forward test does too. The signals stay in the file."""
+    a, b = two
+    store = live.LevelStore(tmp_path)
+    store.save(profile.levels(a))
+    ob = live.Observer(b.symbol, b.day, CFG, store)
+    ev = events(b)
+    for e in ev[:20_000] + ev[24_000:]:
+        ob.on_event(e)
+    r = ob.finish()
+    assert r["mode"] == "observing" and r["opportunities"] and r["comparison"] is None and "without a trade" in r["excluded"]
+
+
 def test_store_refuses_substitutes(two, tmp_path):
     s = live.LevelStore(tmp_path)
     s.save(profile.levels(two[0]))
@@ -63,6 +88,17 @@ def test_store_refuses_substitutes(two, tmp_path):
         s.for_session(two[0].symbol, date(2023, 1, 12))       # older profile only
     with pytest.raises(DataError, match="shortened"):
         s.for_session("NQH7", date(2026, 12, 24))
+    sym, day = two[0].symbol, two[0].day
+    good = s.path(sym, day)
+    assert s.for_session(sym, two[1].day) == profile.levels(two[0])
+    s.path(sym, date(2023, 1, 11)).write_text(good.read_text())                    # a renamed file does not become another day
+    with pytest.raises(DataError, match="does not hold"):
+        s.for_session(sym, date(2023, 1, 12))
+    d = json.loads(good.read_text())
+    for bad in ({"symbol": "ESH3"}, {"vah": d["val"], "val": d["vah"]}, {"volume": 0}):
+        good.write_text(json.dumps(d | bad))
+        with pytest.raises(DataError, match="does not hold"):
+            s.for_session(sym, two[1].day)
 
 
 def test_research_candidates():
@@ -109,3 +145,34 @@ def test_cli_status_and_observe(two, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO("\n".join(json.dumps(e) for e in events(a))))
     assert cli.main(["observe", a.symbol, str(a.day), str(tmp_path)]) == 0
     assert (tmp_path / f"{a.symbol}_{a.day}.json").exists()
+
+
+def test_looking_back_with_the_observer_obeys_the_locks(tmp_path, monkeypatch, looks):
+    """The observer prints what price did after each signal, so a recorded day is a look at results. Today's session is not."""
+    from datetime import datetime, timezone
+    go = lambda day, *more: (monkeypatch.setattr("sys.stdin", io.StringIO("")), cli.main(["observe", "NQH7", day, str(tmp_path / "s"), *more]))[1]
+    with pytest.raises(LockedDataError):
+        go("2026-08-24")
+    with pytest.raises(DataError, match="sealed"):
+        go("2026-08-24", "--exam")
+    with pytest.raises(DataError, match="sealed"):
+        go("2024-06-03")
+    assert not looks.exists()
+    assert go("2024-06-03", "--final") == 0 and len(looks.read_text().splitlines()) == 1
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 30, 2, tzinfo=timezone.utc).astimezone(tz)       # still the 29th in New York
+    monkeypatch.setattr(cli, "datetime", Clock)
+    assert go("2026-12-29") == 0 and len(looks.read_text().splitlines()) == 1
+    with pytest.raises(LockedDataError):
+        go("2026-12-30")
+
+
+def test_selectivity_takes_a_configuration(two, tmp_path, capsys):
+    p = tmp_path / "a.npz"
+    two[0].save(p)
+    count = lambda *more: (cli.main(["selectivity", str(p), *more]), json.loads(capsys.readouterr().out)["a.npz"]["hits"])[1]
+    a, b = count(), count("--config", str(config.DIR / "experiments" / "response_12.toml"))
+    assert b["price"] < a["price"]

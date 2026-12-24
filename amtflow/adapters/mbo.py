@@ -27,7 +27,9 @@ def _book():
 
     @nb.njit(cache=True)
     def replay(ts, act, side, tick, size, oid, last, lo, lev, orders, best, wins, out):
-        """act: 0 add/modify, 1 cancel/fill, 2 clear. side: 1 bid, -1 ask. best: bid, ask, last bid, last ask, last time."""
+        """act: 0 add/modify, 1 cancel, 2 clear. side: 1 bid, -1 ask. best: bid, ask, last bid, last ask, last time.
+
+        Trade and fill messages change nothing: the cancel or modify that follows them does."""
         width, nq = lev.shape[1], 0
         bb, ba, pb, pa, pt = best
         for i in range(len(ts)):
@@ -87,6 +89,8 @@ def load(path: str, root: str, days: list[date], exam: bool = False, batch: int 
     """Tapes for `days` (all in one file, all the same front contract). kind = "overnight" for the night before."""
     import pyarrow.parquet as pq
 
+    if "://" in str(path):                                  # pyarrow would open it over the network
+        raise DataError("local files only")
     for d in days:
         check_lock(d, exam, str(path))
     days = sorted(days)
@@ -109,7 +113,7 @@ def load(path: str, root: str, days: list[date], exam: bool = False, batch: int 
         if ts[0] < prev_ts or (np.diff(ts) < 0).any():
             raise DataError("file is not sorted by ts_recv")
         prev_ts = int(ts[-1])
-        act = _codes(b["action"], {"A": 0, "M": 0, "C": 1, "F": 1, "R": 2, "T": 3}, 4)
+        act = _codes(b["action"], {"A": 0, "M": 0, "C": 1, "R": 2, "T": 3}, 4)
         size = b["size"].to_numpy(zero_copy_only=False).astype(np.int64)
         symbols = b["symbol"].dictionary.to_pylist()
         si = b["symbol"].indices.to_numpy(zero_copy_only=False)
@@ -163,5 +167,5 @@ def touch_check(t: Tape) -> dict:
     i = np.searchsorted(t.q_ts, t.t_ts, side="left") - 1
     ok = new & (i >= 0) & (t.t_side != 0)
     touch = np.where(t.t_side > 0, t.q_ask[i], t.q_bid[i])
-    return {"first_print_at_touch": float((t.t_px == touch)[ok].mean()),
+    return {"first_print_at_touch": float((t.t_px == touch)[ok].mean()) if ok.any() else None,
             "orders": int(len(aggregate_aggressor(t.t_ts, t.t_px, t.t_sz, t.t_side)[0]))}

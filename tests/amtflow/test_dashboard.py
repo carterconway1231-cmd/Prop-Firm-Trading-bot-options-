@@ -24,6 +24,29 @@ def test_page_holds_the_saved_results_and_loads_nothing(tmp_path):
     assert re.findall(r"https?://[^\s\"']+", text) == ["http://www.w3.org/2000/svg"] and "innerHTML" not in text
 
 
+def test_strategies_without_trades_and_wild_ranges_still_draw(tmp_path):
+    """Needs the browser that comes with this environment; skipped where there is none."""
+    import shutil
+    import subprocess
+    if not shutil.which("node") or subprocess.run(["node", "-e", "require('playwright')"], capture_output=True).returncode:
+        pytest.skip("no browser")
+    row = lambda lo, hi: {"opportunities": 9, "trades": 9, "win_rate": .5, "profit_factor": None, "net": 1, "max_drawdown": 2, "max_consecutive_losses": 1,
+                          "months_positive": "1/1", "expectancy_r": {"mean": 0, "lo": lo, "hi": hi, "p": .5}}
+    part = {"days": 20, "results": {"B/price": row(-3, 9e7), "B/reward": row(None, None), "A/price": {"opportunities": 4, "trades": 0, "days": 20, "trade_days": 0}},
+            "skipped": {"A/price": {"spread": 4}}, "reward_vs_price": {"kept": 0, "rejected": 0, "note": "none"}}
+    rep = {"config": {"name": "x"}, "instrument": "NQ", "days": 20, "synthetic": True,
+           "splits": {"development": part, "validation": part, "final": {"days": 4, "sealed": "x"}}}
+    (tmp_path / "r.json").write_text(json.dumps(rep))
+    page = dashboard.build(tmp_path / "d.html", report=tmp_path / "r.json")
+    js = """const {chromium} = require('playwright'); (async () => { const b = await chromium.launch(), p = await b.newPage(), bad = [];
+      p.on('pageerror', e => bad.push(String(e))); await p.goto('file://' + process.argv[1], {timeout: 20000});
+      console.log(JSON.stringify({bad, lines: await p.locator('svg line').count(), text: await p.innerText('body')})); await b.close(); })();"""
+    r = subprocess.run(["node", "-e", js, str(page)], capture_output=True, text=True, timeout=60)
+    d = json.loads(r.stdout)
+    assert not d["bad"] and d["lines"] < 40
+    assert "Not enough trades for a range: Failed extension \u00b7 Reward (9), Edge rejection \u00b7 Price control (0)." in d["text"]
+
+
 def test_hostile_text_stays_data(tmp_path):
     bad = tmp_path / "r.json"
     bad.write_text(json.dumps({"x": "</script><script>alert(1)</script>"}))
@@ -35,4 +58,4 @@ def test_hostile_text_stays_data(tmp_path):
 
 def test_cli_dashboard(tmp_path, capsys):
     assert cli.main(["dashboard", str(tmp_path / "d.html"), "--proxy", str(SAVED["proxy"])]) == 0
-    assert "selectivity" not in data(tmp_path / "d.html") and data(tmp_path / "d.html")["changes"] == 17
+    assert "selectivity" not in data(tmp_path / "d.html") and data(tmp_path / "d.html")["changes"] == 18

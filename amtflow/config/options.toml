@@ -7,6 +7,7 @@ developing_after_min = 0    # above 0: today's own profile so far, recomputed ea
 
 [confirm]
 decide = "close"            # "first_trade": decide at the first print where the whole rule holds
+join_prints = false         # true: prints with the same time and aggressor count as one transaction in the 40-lot test
 
 [execution]
 entry = "market"            # "candle_poc": rest a limit order at the confirmation minute's own point of control

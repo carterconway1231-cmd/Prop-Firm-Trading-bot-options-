@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 
 from .orderflow import MIN
-from .signals import VARIATIONS, candidates, confirmations
+from .signals import CANDIDATES, VARIATIONS, candidates, confirmations
 from .tape import Tape
 
 
@@ -16,7 +16,7 @@ def measure(t: Tape, cfg: dict, per_minute: int = 3, seed: int = 0) -> dict:
     rng, c = np.random.default_rng(seed), cfg["confirm"]
     cuts = np.flatnonzero(np.diff(t.t_ts // MIN)) + 1
     n = passed = 0
-    hits = dict.fromkeys((*VARIATIONS, "reward_delta", "time_exhaustion"), 0)
+    hits = dict.fromkeys((*VARIATIONS, *CANDIDATES), 0)
     for idx in np.split(np.arange(len(t.t_ts)), cuts):
         a, b = int(idx[0]), int(idx[-1]) + 1
         for k in rng.integers(a, b, per_minute):

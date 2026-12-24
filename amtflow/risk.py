@@ -13,7 +13,7 @@ class AccountLimits:
     max_contracts: int
     starting_balance: float
     trailing_drawdown: float            # distance from the highest end-of-day balance
-    drawdown_locks_at: float | None     # the floor never rises above this
+    drawdown_locks_at: float | None = None      # the floor never rises above this; None = it never locks
     max_entries_per_day: int = 2
     max_losses_per_day: int = 2
     max_consecutive_losses: int = 4     # across days; needs a manual reset
@@ -31,14 +31,21 @@ class RiskState:
     open_risk: dict = field(default_factory=dict)       # symbol root -> side
 
 
+DAILY = "daily loss limit reached"                      # the only stop that ends by itself, with the day
 GROUPS = {"NQ": "equity", "MNQ": "equity", "ES": "equity", "MES": "equity"}
 
 
 class RiskEngine:
     def __init__(self, limits: AccountLimits, state: RiskState | None = None):
-        for k in ("max_loss_per_trade", "max_daily_loss", "trailing_drawdown", "max_contracts"):
-            if not getattr(limits, k) > 0:
-                raise ValueError(f"{k} must be positive")
+        for k in ("max_loss_per_trade", "max_daily_loss", "trailing_drawdown", "starting_balance"):
+            if not 0 < getattr(limits, k) < math.inf:
+                raise ValueError(f"{k} must be a positive amount")
+        for k in ("max_contracts", "max_entries_per_day", "max_losses_per_day", "max_consecutive_losses"):
+            if type(getattr(limits, k)) is not int or getattr(limits, k) < 1:
+                raise ValueError(f"{k} must be a whole number of at least 1")
+        lock = limits.drawdown_locks_at
+        if lock is not None and not limits.starting_balance - limits.trailing_drawdown <= lock < math.inf:
+            raise ValueError("drawdown_locks_at is below the floor of day one; leave the line out if the floor never locks")
         self.lim = limits
         self.st = state or RiskState(limits.starting_balance, limits.starting_balance)
         self.blackouts: list[tuple[int, int, str]] = []
@@ -61,8 +68,8 @@ class RiskEngine:
         stressed = (stop_ticks + slippage_ticks + gap_ticks) * tick_value + fee_rt
         return max(0, min(math.floor(self.budget() / stressed), self.lim.max_contracts))
 
-    def check(self, now: int, symbol: str, contracts: int) -> str:
-        """An empty string means allowed; otherwise the reason it is refused.
+    def check(self, now: int, symbol: str, contracts: int, loss: float) -> str:
+        """An empty string means allowed; otherwise the reason it is refused. `loss`: what the whole order loses at its stop.
 
         One position or order at a time across all listed markets, so opposing or stacked correlated exposure
         (NQ against ES, or NQ with MNQ) cannot arise."""
@@ -86,8 +93,10 @@ class RiskEngine:
             return "consecutive losses"
         if self.budget() <= 0:
             return "no risk budget left"
-        if not 0 < contracts <= self.lim.max_contracts:
+        if type(contracts) is not int or not 0 < contracts <= self.lim.max_contracts:
             return "contract count"
+        if not 0 < loss <= self.budget():
+            return "planned loss above the risk budget"
         return ""
 
     def reserve(self, symbol: str, side: int) -> None:
@@ -106,7 +115,7 @@ class RiskEngine:
         if s.balance <= self.floor:
             self.kill("drawdown floor reached")
         elif s.day_pnl <= -self.lim.max_daily_loss:
-            self.kill("daily loss limit reached")
+            self.kill(DAILY)
 
     def released(self) -> None:
         self.st.open_risk = {}
@@ -117,8 +126,10 @@ class RiskEngine:
             raise RuntimeError("new day with a position open")
         s.high_eod = max(s.high_eod, s.balance)
         s.day_pnl, s.entries, s.losses = 0.0, 0, 0
-        if s.killed == "daily loss limit reached":
+        if s.killed == DAILY:
             s.killed = ""
 
     def kill(self, why: str) -> None:
-        self.st.killed = self.st.killed or why
+        """The first reason stays, except that any other reason replaces the daily limit, which would expire overnight."""
+        if self.st.killed in ("", DAILY):
+            self.st.killed = why

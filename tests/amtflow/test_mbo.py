@@ -32,11 +32,12 @@ def write(path, rows, symbol="NQH3"):
 BOOK = [(-9, "R", "N", 0, 0, 0, 1),
         (-8, "A", "B", 11000.00, 5, 1, 1), (-7, "A", "B", 10999.75, 5, 2, 1), (-6, "A", "A", 11000.25, 4, 3, 1), (-5, "A", "A", 11000.50, 9, 4, 1),
         (0, "M", "B", 11000.00, 6, 1, 1),                                     # size only: the quote is just confirmed
-        (10, "T", "B", 11000.25, 4, 0, 0), (10, "F", "A", 11000.25, 4, 3, 1),  # the offer is lifted: ask moves up
+        (10, "T", "B", 11000.25, 4, 0, 0), (10, "F", "A", 11000.25, 4, 3, 0),
+        (10, "C", "A", 11000.25, 4, 3, 1),                                    # the offer is lifted: ask moves up
         (20, "C", "B", 11000.00, 6, 1, 0), (20, "A", "B", 11000.25, 1, 5, 1),  # half-done event is never published
         (100, "M", "A", 11000.50, 8, 4, 1),                                   # deep, soon after: nothing to say
         (400, "M", "A", 11000.50, 7, 4, 1),                                   # 380 ms later: confirms the same quote
-        (500, "T", "A", 11000.25, 1, 0, 0), (500, "F", "B", 11000.25, 1, 5, 1)]
+        (500, "T", "A", 11000.25, 1, 0, 0), (500, "F", "B", 11000.25, 1, 5, 0), (500, "C", "B", 11000.25, 1, 5, 1)]
 
 
 def test_book_quotes_trades_and_confirmations(tmp_path):
@@ -47,6 +48,17 @@ def test_book_quotes_trades_and_confirmations(tmp_path):
     assert t.meta["recv_delay_ms_median"] == 1.0
     whole = mbo.load(write(tmp_path / "b.parquet", BOOK), "NQ", [D])[0]
     assert np.array_equal(whole.q_ts, t.q_ts)                                  # batching changes nothing
+
+
+@pytest.mark.parametrize("after", [("C", 4), ("M", 2)])
+def test_a_partial_fill_leaves_the_rest_in_the_book(tmp_path, after):
+    """6 lots at the best bid, 4 are sold. The feed then removes 4 or states the 2 that stay. Either way the bid stays."""
+    act, size = after
+    hit = [(10, "T", "A", 11000.00, 4, 0, 0), (10, "F", "B", 11000.00, 4, 1, 0), (10, act, "B", 11000.00, size, 1, 1)]
+    q = lambda extra: [(b / 4, a / 4) for b, a in zip(*(getattr(mbo.load(write(tmp_path / f"p{len(extra)}{act}.parquet", BOOK[:6] + hit + extra), "NQ", [D])[0],
+                                                               k).tolist() for k in ("q_bid", "q_ask")))]
+    assert set(q([(400, "M", "A", 11000.50, 7, 4, 1)])) == {(11000.00, 11000.25)}
+    assert q([(20, "C", "B", 11000.00, 2, 1, 1), (400, "M", "A", 11000.50, 7, 4, 1)])[-1] == (10999.75, 11000.25)
 
 
 def test_importer_refuses_bad_files(tmp_path):

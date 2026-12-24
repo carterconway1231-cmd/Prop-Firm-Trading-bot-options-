@@ -66,7 +66,7 @@ function table(head, rows, right = []) {
   return el("div", {class: "wrap"}, el("table", {}, el("thead", {}, el("tr", {}, head.map((h, i) => el("th", c(i), h)))),
     el("tbody", {}, rows.map(r => el("tr", {}, r.map((x, i) => el("td", c(i), String(x))))))));
 }
-const tableView = t => el("details", {}, el("summary", {}, "Show as a table"), t);
+const tableView = (t, title = "Show as a table") => el("details", {}, el("summary", {}, title), t);
 function hover(hit, title, value) {
   const show = (x, y) => {
     tip.replaceChildren(el("b", {}, value), el("span", {}, title));
@@ -107,7 +107,7 @@ function bars(w, rows, series) {                     // grouped horizontal bars,
 function forest(w, rows, unit, zero) {               // dot = mean, line = 95% interval
   const h = 48, top = 6, foot = 40, H = top + rows.length * h + foot, m = 10, s = sv("svg", {height: H, viewBox: `0 0 ${w} ${H}`});
   let lo = Math.min(0, ...rows.map(r => r.lo)), hi = Math.max(0, ...rows.map(r => r.hi));
-  const step = [.05, .1, .2, .25, .5, 1, 2, 5, 10, 20, 50].find(x => (hi - lo) / x <= Math.max(3, w / 110)) || 100;
+  const step = [.05, .1, .2, .25, .5, 1, 2, 5, 10, 20, 50].find(x => (hi - lo) / x <= Math.max(3, w / 110)) || 10 ** Math.ceil(Math.log10((hi - lo) / 3));
   lo = Math.floor(lo / step - 1e-9) * step; hi = Math.ceil(hi / step + 1e-9) * step;
   const x = v => m + (v - lo) / (hi - lo) * (w - 2 * m), base = top + rows.length * h, dec = step < .1 || step === .25 ? 2 : step < 1 ? 1 : 0;
   for (let v = lo; v <= hi + 1e-9; v += step) {
@@ -136,7 +136,7 @@ const combo = k => { const [a, b] = k.split("/"); return `${SETUP[a]} \u00b7 ${S
 const R = D.report, opened = R && R.splits.final.results, passed = opened ? Object.values(opened).filter(x => x.verdict === "PASS").length : 0;
 
 app.append(el("h1", {}, "AMT order flow research"), el("p", {class: "sub"}, `Built ${D.built}. Simulation only: order sending is switched off and no live feed is connected.`));
-if (R && R.synthetic) app.append(el("section", {}, el("p", {class: "flag", style: "margin:0"}, el("i", {}, "!"), "Made-up data. This page only shows that the software works. Nothing here is evidence.")));
+if ([R, D.experiments].some(x => x && x.synthetic)) app.append(el("section", {}, el("p", {class: "flag", style: "margin:0"}, el("i", {}, "!"), "Made-up data. This page only shows that the software works. Nothing here is evidence.")));
 {
   const s = el("section", {}, el("span", {class: "sub"}, "Strategies with proof of an edge"), el("div", {class: "hero"}, `${passed} of 21`),
     el("p", {}, opened ? "Judged on the final 20% of days with rules fixed beforehand." : R ? "The final 20% of days is still sealed." :
@@ -176,14 +176,24 @@ if (D.proxy_prop) {
 if (R) {
   const parts = Object.keys(PART).filter(p => R.splits[p].results), pick = el("select", {"aria-label": "Period"}, parts.map(p => el("option", {value: p}, PART[p] + " days")));
   app.append(el("div", {class: "row"}, pick));
+  if (R.first_question) {
+    const q = R.first_question, e = q.expectancy_r || {}, s = card("The first question: does the failed extension make money?",
+      "Price rule only, asked once on the development and validation days. The rules were never tuned on any day, so these days are a fair test.");
+    s.append(table(["Answer", "Trades", "Average after costs", "95% range", "Smallest edge this can prove"], [[q.verdict, q.trades, e.mean == null ? "n/a" : sign(e.mean) + "R",
+      e.lo == null ? "n/a" : `${sign(e.lo)} to ${sign(e.hi)}`, q.detectable_r == null ? "n/a" : sign(q.detectable_r) + "R"]], [1, 2, 3, 4]));
+  }
   const s = card(`Backtest: ${R.instrument}, ${R.config.name}`, "Ranked by the low end of the 95% range, the most cautious reading, not by win rate or total profit. * = research extra, outside the 21."), body = el("div", {});
   s.append(body);
   const show = () => {
-    const X = R.splits[pick.value], all = Object.entries(X.results).filter(([, v]) => v.expectancy_r.lo != null).sort((a, b) => b[1].expectancy_r.lo - a[1].expectancy_r.lo);
+    const X = R.splits[pick.value], has = v => v.expectancy_r && v.expectancy_r.lo != null, rest = Object.entries(X.results).filter(([, v]) => !has(v));
+    const all = Object.entries(X.results).filter(([, v]) => has(v)).sort((a, b) => b[1].expectancy_r.lo - a[1].expectancy_r.lo);
     body.replaceChildren(); redraw.length = fixed;
     if (all.length) chart(body, w => forest(w, all.map(([k, v]) => ({name: combo(k), note: `${v.trades} trades`, mean: v.expectancy_r.mean, lo: v.expectancy_r.lo, hi: v.expectancy_r.hi})), "R", "0 = break even"));
-    body.append(tableView(table(["Strategy", "Chances", "Trades", "Win rate", "Average", "Profit factor", "Net", "Max drawdown", "Losing streak", "Months up", "Verdict"], all.map(([k, v]) =>
-      [combo(k), v.opportunities, v.trades, pct(v.win_rate), sign(v.expectancy_r.mean) + "R", num(v.profit_factor), usd(v.net), usd(v.max_drawdown), v.max_consecutive_losses, v.months_positive, v.verdict || "not judged here"]), [1, 2, 3, 4, 5, 6, 7, 8, 9])));
+    body.append(tableView(table(["Strategy", "Chances", "Trades", "Win rate", "Average", "Smallest edge it can prove", "Profit factor", "Net", "Max drawdown", "Losing streak", "Months up", "Verdict"], all.map(([k, v]) =>
+      [combo(k), v.opportunities, v.trades, pct(v.win_rate), sign(v.expectancy_r.mean) + "R", sign(v.detectable_r) + "R", num(v.profit_factor), usd(v.net), usd(v.max_drawdown), v.max_consecutive_losses, v.months_positive, v.verdict || "not judged here"]), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])));
+    if (rest.length) body.append(el("p", {class: "sub", style: "margin-top:12px"}, `Not enough trades for a range: ${rest.map(([k, v]) => `${combo(k)} (${v.trades})`).join(", ")}.`));
+    const lost = Object.entries(X.skipped).flatMap(([k, why]) => Object.entries(why).map(([w, n]) => [combo(k), w, n]));
+    if (lost.length) body.append(tableView(table(["Strategy", "Why a signal was not traded", "Times"], lost, [2]), "Signals without a trade"));
     const q = X.reward_vs_price;
     body.append(el("p", {class: "sub", style: "margin-top:12px"}, `Reward against Price (failed extension): kept ${q.kept}, removed ${q.rejected}. ${q.note}.`));
   };

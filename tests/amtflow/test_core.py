@@ -8,13 +8,45 @@ import pytest
 from amtflow import calendar as cal
 from amtflow import orderflow as of
 from amtflow import profile, synthetic
-from amtflow.config import BASELINE, instrument, load
+from amtflow.config import BASELINE, DIR, instrument, load, read
 from amtflow.tape import DataError, LockedDataError, check_lock, to_ticks, validate
 
 
 def test_baseline_is_frozen():
-    assert hashlib.sha256(BASELINE.read_bytes()).hexdigest() == \
+    assert hashlib.sha256(read(BASELINE)).hexdigest() == \
         "ef476d3e15d9ee8ba587bc4ddc7389b29972a4d0b6fe8b39417cce82d7e7e4df", "the baseline changed: put experiments in their own file"
+
+
+def test_judging_rules_and_switches_are_frozen():
+    """Changing these after a result has been seen would be moving the goalposts. If one must change, say so in the journal."""
+    pin = lambda name: hashlib.sha256(read(DIR / name)).hexdigest()[:16]
+    assert {n: pin(n) for n in ("evaluation.toml", "options.toml", "instruments.toml")} == {
+        "evaluation.toml": "7324091295c7bdef", "options.toml": "391b54daa90184af", "instruments.toml": "fb567ce230a5d632"}
+
+
+def test_fingerprint_covers_everything_that_can_change_a_result(tmp_path, monkeypatch):
+    import shutil
+
+    from amtflow import config
+    root = tmp_path / "amtflow"
+    shutil.copytree(DIR.parent, root, ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(config, "DIR", root / "config")
+    monkeypatch.setattr(config, "__file__", str(root / "config.py"))
+    raw = BASELINE.read_bytes()
+    mark = lambda: config.fingerprint.__wrapped__(raw)
+    seen = [mark()]
+    assert seen[0] == load()["meta"]["fingerprint"]                     # same bytes, same mark, wherever the package lives
+    for f in ("config/evaluation.toml", "config/options.toml", "config/instruments.toml", "config/events.csv", "signals.py",
+              "execution/oms.py"):
+        (root / f).write_text((root / f).read_text() + "\n")
+        seen.append(mark())
+    seen.append(config.fingerprint.__wrapped__(raw + b"#"))
+    assert len(set(seen)) == len(seen)
+
+
+def test_a_windows_checkout_has_the_same_hashes(tmp_path):
+    (tmp_path / "b.toml").write_bytes(BASELINE.read_bytes().replace(b"\n", b"\r\n"))
+    assert load(tmp_path / "b.toml") == load()
 
 
 def test_experiment_overrides_only_what_it_lists(tmp_path):
@@ -81,6 +113,15 @@ def test_footprint_and_imbalance():
     assert (f.delta, f.row_delta(11), f.unknown, f.poc) == (10, 5, 1, 11)
     f = of.Footprint(0, 0, 0, 0, 0, {5: 30, 6: 40, 7: 50}, {4: 5, 5: 10, 6: 10}, 0)
     assert of.stacked_imbalances(f) == {"buy": [(5, 7)], "sell": []}
+
+
+def test_running_delta():
+    t = synthetic.session(date(2023, 3, 1), seed=3, per_second=1)
+    want, total = [], 0
+    for sz, side in zip(t.t_sz.tolist(), t.t_side.tolist()):
+        total += sz * side
+        want.append(total)
+    assert of.cvd(t).tolist() == want
 
 
 def test_aggregation_joins_one_sweep():

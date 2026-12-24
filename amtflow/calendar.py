@@ -69,6 +69,11 @@ def step(d: date, n: int) -> date:
     return d
 
 
+def sessions(a: date, b: date) -> list[date]:
+    """Every exchange session from a to b, both included."""
+    return [d for i in range((b - a).days + 1) if is_session(d := a + timedelta(days=i))]
+
+
 def expiry(y: int, m: int) -> date:
     return _nth(y, m, 4, 3)
 
@@ -116,6 +121,11 @@ def ns(d: date, hhmm: str) -> int:
     """New York wall time -> UTC epoch nanoseconds."""
     h, m = map(int, hhmm.split(":"))
     return int(datetime.combine(d, time(h, m), NY).timestamp()) * 1_000_000_000
+
+
+def day_of(ts: int) -> date:
+    """UTC epoch nanoseconds -> New York date."""
+    return datetime.fromtimestamp(ts // 1_000_000_000, NY).date()
 
 
 def status(now: datetime) -> dict:

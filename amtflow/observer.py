@@ -14,6 +14,7 @@ class Score:
     decision_ts: int
     side: int
     signals: dict
+    setup: str = ""
     status: str = "pending"             # pending -> scored | missing_start | missing_end
     start_ts: int | None = None
     start_mid: float | None = None
@@ -28,10 +29,13 @@ class MidpointScorer:
         self.o, self.max_spread = cfg["observer"], cfg["execution"]["max_spread_ticks"]
         self.open: list[Score] = []
         self.all: list[Score] = []
+        self.ambiguous = 0                                      # both edges fired against each other: not scored, but counted
 
     def add(self, opp) -> None:
-        if opp.signals.get("price") and not opp.ambiguous:
-            s = Score(opp.decision_ts, opp.side, dict(opp.signals))
+        if opp.signals.get("price") and opp.ambiguous:
+            self.ambiguous += 1
+        elif opp.signals.get("price"):
+            s = Score(opp.decision_ts, opp.side, dict(opp.signals), opp.setup)
             self.open.append(s)
             self.all.append(s)
 
@@ -76,6 +80,11 @@ def compare(scores: list[Score], variation: str = "reward") -> dict:
     else:
         out["verdict"] = "descriptive only until the pre-registered sample size is reached"
     return out
+
+
+def by_setup(scores: list[Score]) -> dict:
+    """Price against Reward for each setup on its own. B is the priority strategy; mixing them would blur it."""
+    return {s: compare([x for x in scores if x.setup == s]) for s in "BAC"}
 
 
 def replay(tape, opps, cfg) -> list[Score]:

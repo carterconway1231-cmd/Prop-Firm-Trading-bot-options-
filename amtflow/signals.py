@@ -16,6 +16,8 @@ from .profile import Levels, value_area
 from .tape import BUY, SELL, UNKNOWN
 
 VARIATIONS = ("price", "reward", "absorption", "trapped", "exhaustion", "absorption_trapped", "large_trade")
+CANDIDATES = ("reward_delta", "time_exhaustion")            # measured next to the 21, never part of them
+NQ_SIZES = ("absorption", "absorption_trapped", "large_trade")      # these use the 10- or 40-lot number, made for NQ
 SETUPS = {"A": "edge_rejection", "B": "failed_extension", "C": "continuation"}
 
 
@@ -34,6 +36,7 @@ class Opportunity:
     reason: str = ""
     of_valid: bool = True       # False when any post-contact trade has no aggressor side
     ambiguous: bool = False     # both levels fired opposite signals in one minute
+    unsure: bool = False        # live only: the feed was silent shortly before (see SignalEngine.silence)
     extra: dict[str, bool] = field(default_factory=dict)    # research candidates; never part of the baseline 21
     candle_poc: int | None = None       # busiest price of the confirmation minute (ties: lower)
     lv: Levels | None = None    # only with a developing profile: the levels in force at this decision
@@ -79,8 +82,16 @@ def confirmations(px, sz, side, ts, body_top: int, c: dict) -> tuple[dict[str, b
     seq = [buys[p] for p in sorted(buys)]               # approaching the high
     out["exhaustion"] = all(v > 0 for v in seq) and all(a > b for a, b in zip(seq, seq[1:]))
     out["absorption_trapped"] = out["absorption"] and out["trapped"]
-    out["large_trade"] = any(side[i] == BUY and px[i] >= top and sz[i] >= c["large_trade_contracts"]
-                             for i in range(i0, last_reward))
+    size, last = 0, None
+    for i in range(last_reward):                        # one transaction: one print, or with join_prints all prints of one order
+        if side[i] != BUY or px[i] < top:
+            last = None
+            continue
+        size = size + sz[i] if c["join_prints"] and last == ts[i] else sz[i]
+        last = ts[i]
+        if i >= i0 and size >= c["large_trade_contracts"]:
+            out["large_trade"] = True
+            break
     return out, True
 
 
@@ -123,10 +134,13 @@ class SignalEngine:
         self.buf: list[tuple[int, int, int, int]] = []
         self.closes: list[int | None] = []              # one per elapsed minute; None = no trade
         self.quiet = {"VAH": 10 ** 9, "VAL": 10 ** 9}   # complete minutes without a print in the zone
+        self.unsure: dict[str, int] = {}                # after a silence: complete quiet minutes since, per level
         self.last_ts = open_ns
         self.opportunities: list[Opportunity] = []
 
     def on_trade(self, ts: int, px: int, sz: int, side: int) -> list[Opportunity]:
+        if ts < self.open:
+            return []                                   # premarket: not part of this session
         if ts < self.last_ts:
             raise ValueError("trade out of order")
         out = self.on_clock(ts)
@@ -150,12 +164,18 @@ class SignalEngine:
         found = []
         for name, L in (("VAH", self.lv.vah), ("VAL", self.lv.val)) if self.lv else ():
             touched = any(abs(p - L) <= self.x["contact_ticks"] for _, p, _, _ in buf)
+            unsure = name in self.unsure
+            if unsure:
+                self.unsure[name] = 0 if touched else self.unsure[name] + 1
+                if self.unsure[name] >= max(self.x["rearm_minutes"], self.x["closes_required"]):
+                    del self.unsure[name]
             if not touched:
                 self.quiet[name] += 1
                 continue
             o = self._evaluate(name, L, buf, end) if self.quiet[name] >= self.x["rearm_minutes"] else None
             # The re-arm clock only starts after an attempt, but any print in the zone restarts it.
             if o:
+                o.unsure = unsure
                 found.append(o)
                 self.quiet[name] = 0
             elif self.quiet[name] < self.x["rearm_minutes"]:
@@ -170,6 +190,11 @@ class SignalEngine:
             self._develop(buf, end)
         self.opportunities += found
         return found
+
+    def silence(self) -> None:
+        """The feed was silent: a close, a touch or a whole attempt may be missing. Signals are marked as unsure until the level has
+        been quiet for long enough again. The minute in progress does not count."""
+        self.unsure = dict.fromkeys(self.quiet, -1)
 
     def _develop(self, buf: list, end: int) -> None:
         for _, p, z, _ in buf:
@@ -190,6 +215,7 @@ class SignalEngine:
                 continue
             o = self._evaluate(name, L, self.buf, now)
             if o:
+                o.unsure = name in self.unsure
                 new = {v for v, hit in {**o.signals, **o.extra}.items() if hit and (o.setup, v) not in self.fired[name]}
                 if new:
                     self.fired[name] |= {(o.setup, v) for v in new}
@@ -221,15 +247,10 @@ class SignalEngine:
         lev, hi, close = m * L, max(px), px[-1]
         o = Opportunity(name, L, side, ts[0], end, "", m * hi, m * close, {v: False for v in VARIATIONS},
                         lv=self.lv if self.dev else None)
-        if not rotation:
-            o.setup = "C"
-        elif hi > lev:
-            o.setup = "B"
-        elif max(m * p for _, p, _, _ in buf) <= lev:
-            o.setup = "A"
-        else:
+        if any(m * p > lev for _, p, _, _ in buf[:i]):  # it jumped the zone, so the contact came from the wrong side
             o.reason = "traded beyond before contact"
             return o
+        o.setup = "C" if not rotation else "B" if hi > lev else "A"
         if close > lev - self.c["close_beyond_ticks"]:
             o.reason = "close not beyond boundary"
         elif hi - close < self.c["response_ticks"]:

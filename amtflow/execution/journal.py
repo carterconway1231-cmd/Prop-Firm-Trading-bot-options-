@@ -22,7 +22,9 @@ class Journal:
         for line in good.splitlines():
             json.loads(line)
         if good != raw:
-            self.path.write_bytes(good)
+            with open(self.path, "r+b") as f:                   # only ever shortened: a crash here cannot lose a finished line
+                f.truncate(len(good))
+                os.fsync(f.fileno())
 
     def write(self, kind: str, ts: int, **data) -> None:
         self.f.write(json.dumps({"kind": kind, "ts": int(ts), **data}, sort_keys=True) + "\n")

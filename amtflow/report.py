@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
@@ -9,10 +10,11 @@ from pathlib import Path
 
 from . import calendar, config, prop, stats
 from .backtest import run_files
-from .signals import VARIATIONS
-from .tape import Tape
+from .signals import NQ_SIZES, VARIATIONS
+from .tape import DataError, Tape
 
 FAMILY = [f"{s}/{v}" for s in "ABC" for v in VARIATIONS]        # the 21 baseline combinations
+LOOKS = Path(__file__).parents[1] / "docs" / "amtflow" / "looks.jsonl"      # one log for every folder of tapes, kept in git
 
 
 def name(t) -> str:
@@ -20,48 +22,97 @@ def name(t) -> str:
 
 
 def sealed_days(res: dict, ev: dict) -> list[str]:
-    """The last 20% of all sessions in the data, counted before any exclusion so every configuration agrees on it."""
+    """The sessions in the data that lie in the sealed part of the calendar, excluded ones too."""
     return stats.split_days([d["day"] for d in res["days"]] + [d for d, _ in res["excluded"]], ev)["final"]
+
+
+def made_up(days: list[dict]) -> bool:
+    """Whether the data is synthetic. One made-up tape among real ones once opened the sealed days without a log line."""
+    kinds = {d["synthetic"] for d in days}
+    if len(kinds) > 1:
+        raise DataError("made-up and real days do not belong in one report")
+    return kinds == {True}
+
+
+def untested(k: str, ins) -> bool:
+    """The 10- and 40-lot numbers are for NQ. Another market does not run them before it has its own."""
+    return not ins.calibrated and k.split("/")[1] in NQ_SIZES
 
 
 def _split(res: list[dict], trades: list, ins, ev: dict) -> dict:
     days = [d["day"] for d in res]
-    rows, opp = defaultdict(list), Counter()
+    rows, opp, skips = defaultdict(list), Counter(), defaultdict(Counter)
     for t in trades:
         rows[name(t)].append(t)
+    kept = set()
     for d in res:
+        for (setup, v, why), n in d["skips"].items():
+            skips[f"{setup}/{v}"][why] += n
         for o in d["opportunities"]:
-            opp.update(f"{o.setup}/{v}" for v, hit in {**o.signals, **o.extra}.items() if hit)
-    kept = {o.decision_ts for d in res for o in d["opportunities"] if o.signals.get("reward")}
-    return {"days": len(days), "results": {k: stats.summary(v, days, opp[k], ins, ev) for k, v in sorted(rows.items())},
-            "reward_vs_price": stats.incremental(rows["B/price"], kept, ev)}
+            opp.update(k for v, hit in {**o.signals, **o.extra}.items() if hit and not untested(k := f"{o.setup}/{v}", ins))
+        # By attempt, not by moment: when deciding print by print, Reward may confirm an attempt a moment after Price did.
+        met = {(o.level, o.contact_ts) for o in d["opportunities"] if o.signals.get("reward")}
+        kept |= {(o.decision_ts, o.level) for o in d["opportunities"] if (o.level, o.contact_ts) in met}
+    out = {k: stats.summary(rows[k], days, opp[k], ins, ev) for k in dict.fromkeys([*FAMILY, *sorted(rows)])}
+    for s in out.values():
+        if s["trades"]:
+            s["detectable_r"] = stats.detectable(s["expectancy_r"], ev["criteria"]["alpha"] / len(FAMILY))
+    return {"days": len(days), "results": out,
+            "skipped": {k: dict(v) for k, v in sorted(skips.items())}, "reward_vs_price": stats.incremental(rows["B/price"], kept, ev)}
 
 
-def build(res: dict, ev: dict, final: bool = False, earlier: list | None = None, prop_paths: int = 0) -> dict:
-    """`earlier`: other configurations that already opened these final days (see `open_final`)."""
-    ins = config.instrument(res["instrument"])
+def _first_question(res: dict, split: dict, parts: dict, trades: list, ins, ev: dict) -> dict:
+    """The priority strategy alone, on every open day, with one chance to pass.
+
+    It waits for complete data, or it could be asked again after every new batch of days, or be used up by a broken import.
+    Every asking is logged."""
+    q, k, keep = ev["first_question"], ev["first_question"]["strategy"], {*split["development"], *split["validation"]}
+    mine = [t for t in trades if name(t) == k and t.day in keep]
+    a, b = (date.fromisoformat(str(ev["split"][x])) for x in ("development_from", "validation_until"))
+    want = {str(d) for d in calendar.sessions(a, b) if calendar.baseline_eligible(d)[0]}
+    have = len(want & {d["day"] for d in res["days"]}) / len(want)          # days with a broken tape do not count
+    out = {"covered": have, **stats.first_question(mine, [d["day"] for d in res["days"] if d["day"] in keep],
+                                                   sum(parts[p]["results"][k]["opportunities"] for p in ("development", "validation")), ins, ev)}
+    if have < q["min_coverage"]:
+        out["verdict"] = f"NOT ASKED YET: only {have:.1%} of the days it can trade from {a} to {b} are in the data and usable"
+    elif not made_up(res["days"]) and (earlier := look(res["config"], ins, sorted(keep), mark(*map(_seen, mine)), "first question")):
+        out["verdict"] = f"NOT INDEPENDENT: {len(earlier)} earlier look(s) at this question"
+    return out
+
+
+def build(res: dict, ev: dict, final: bool = False, prop_paths: int = 0) -> dict:
+    """`final` opens the sealed days, which is logged unless the data is made up (see `look`)."""
+    ins, m = config.instrument(res["instrument"]), ev["minimum"]
     split = stats.split_days([d["day"] for d in res["days"]] + [d for d, _ in res["excluded"]], ev)
-    sealed = set() if final else set(sealed_days(res, ev))
+    sealed = set() if final else set(split["final"])
     seen = [d for d in res["days"] if d["day"] not in sealed]
     trades = [t for d in seen for t in d["trades"]]
-    out = {"config": res["config"], "instrument": ins.symbol, "days": len(res["days"]), "excluded": res["excluded"],
-           "synthetic": any(t.synthetic for t in trades), "thresholds_calibrated": ins.calibrated, "splits": {}}
+    out = {"config": res["config"], "criteria": ev, "instrument": ins.symbol, "days": len(res["days"]), "excluded": res["excluded"],
+           "synthetic": made_up(res["days"]), "thresholds_calibrated": ins.calibrated, "splits": {}}
+    last = set(split["final"])
+    shown = [t for t in trades if t.day in last]                             # without a single trade there was nothing to see
+    earlier = look(res["config"], ins, split["final"], mark(*map(_seen, shown))) if final and shown and not out["synthetic"] else []
     for part, dd in split.items():
         if part == "final" and not final:
             out["splits"][part] = {"days": len(dd), "sealed": "open once with --final, after the configuration is frozen"}
             continue
         keep = set(dd)
         out["splits"][part] = _split([d for d in seen if d["day"] in keep], [t for t in trades if t.day in keep], ins, ev)
+    if (res["config"]["sha256"], ins.symbol) == (ev["first_question"]["baseline"], ev["first_question"]["market"]):
+        out["first_question"] = _first_question(res, split, out["splits"], trades, ins, ev)     # only the never-tuned baseline
     if final:
         f, dev = out["splits"]["final"]["results"], out["splits"]["development"]["results"]
-        ps = {k: 1.0 for k in FAMILY} | {k: f[k]["expectancy_r"]["p"] or 1.0 for k in FAMILY if k in f}
+        enough = lambda k: f[k]["trades"] >= m["trades_final"] and f[k]["trade_days"] >= m["days_final"] and not untested(k, ins)
+        ps = {k: f[k]["expectancy_r"]["p"] if enough(k) else 1.0 for k in FAMILY}       # a small lucky sample must not loosen the bar
         ok = stats.holm(ps, ev["criteria"]["alpha"])
         for k, s in f.items():
-            s["verdict"] = stats.verdict(s, dev.get(k, {}).get("trades", 0), ok.get(k, False), ev)
-            if k not in FAMILY:
+            s["verdict"] = stats.verdict(s, dev[k]["trades"] if k in dev else 0, ok.get(k, False), ev)
+            if untested(k, ins):
+                s["verdict"] = "NOT TESTED (its 10 or 40 lots are NQ numbers)"
+            elif k not in FAMILY:
                 s["verdict"] += " (research candidate, outside the 21)"
             if earlier:
-                s["verdict"] = f"NOT INDEPENDENT: {len(earlier)} other configuration(s) already opened these days"
+                s["verdict"] = f"NOT INDEPENDENT: {len(earlier)} earlier look(s) at these days"
     tags = {d["day"]: d["tags"] for d in seen}
     by = defaultdict(list)
     for t in trades:
@@ -78,30 +129,46 @@ def build(res: dict, ev: dict, final: bool = False, earlier: list | None = None,
     return out
 
 
-def open_final(folder: str | Path, res: dict, ev: dict) -> list[dict]:
-    """Logs that a configuration is about to see the final days. Returns earlier looks by OTHER configurations."""
-    p = Path(folder) / "final_looks.jsonl"
-    old = [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
-    dd = sealed_days(res, ev)
-    me = {"sha256": res["config"]["sha256"], "config": res["config"]["name"], "instrument": res["instrument"],
-          "first": dd[0], "last": dd[-1], "opened": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-    with open(p, "a") as f:
+def _seen(t) -> tuple:
+    return t.day, t.decision_ts, name(t), t.entry, t.exit, t.net
+
+
+def mark(*what) -> str:
+    """A fingerprint of what is being looked at. The dates alone cannot show that a tape was repaired or swapped."""
+    h = hashlib.sha256()
+    for x in what:
+        h.update(x if isinstance(x, bytes) else repr(x).encode())
+    return h.hexdigest()[:16]
+
+
+def look(meta: dict, ins, days: list[str], data: str = "", what: str = "sealed days") -> list[dict]:
+    """Logs that `days` are about to be judged. Returns the earlier looks that make this one not independent.
+
+    That is every look of the same kind at overlapping days of the same market (a micro counts as its big contract), except an
+    exact repeat: same rules, criteria, code, days and `data` (see `mark`)."""
+    if not days:
+        raise DataError(f"there are no {what} in this data")
+    old = [json.loads(x) for x in LOOKS.read_text().splitlines()] if LOOKS.exists() else []
+    me = {"what": what, "fingerprint": meta["fingerprint"], "config": meta["name"], "symbol": ins.symbol, "market": ins.micro_of or ins.symbol,
+          "days": len(days), "first": days[0], "last": days[-1], "data": data, "opened": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    with open(LOOKS, "a") as f:
         f.write(json.dumps(me) + "\n")
-    return [o for o in old if o["sha256"] != me["sha256"] and o["instrument"] == me["instrument"]
-            and o["first"] <= me["last"] and me["first"] <= o["last"]]
+    return [o for o in old if (o["what"], o["market"]) == (what, me["market"]) and o["first"] <= me["last"] and me["first"] <= o["last"]
+            and any(o[k] != me[k] for k in ("fingerprint", "symbol", "days", "first", "last", "data"))]
 
 
 def experiments(paths, symbol: str, ev: dict, exam: bool = False, workers: int = 1) -> dict:
     """Parameter sensitivity: every one-change configuration next to the baseline, on development days only."""
     paths, ins = list(paths), config.instrument(symbol)
     days = sorted(str(d) for d, s, kind in map(Tape.peek, paths) if s[:-2] == symbol and kind == "rth")[1:]
-    dev, out = stats.split_days(days, ev)["development"], {}
+    dev, out, fake = stats.split_days(days, ev)["development"], {}, False
     for f in [config.BASELINE, *sorted((config.DIR / "experiments").glob("*.toml"))]:
         res = run_files(paths, config.load(f), ins, exam, workers, only=set(dev))
+        fake |= made_up(res["days"])
         s = _split(res["days"], [t for d in res["days"] for t in d["trades"]], ins, ev)["results"]
         out[f.stem] = {k: {"trades": v["trades"], "net": v["net"], **{q: v["expectancy_r"][q] for q in ("mean", "lo", "hi")}}
-                       for k, v in s.items()}
-    return {"split": "development only", "days": len(dev), "instrument": symbol, "configs": out}
+                       for k, v in s.items() if v["trades"]}
+    return {"split": "development only", "days": len(dev), "instrument": symbol, "synthetic": fake, "configs": out}
 
 
 def export_topstep(trades, path: str, ins) -> None:

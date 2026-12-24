@@ -7,8 +7,8 @@ import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from . import backtest, calendar, config, dashboard, live, profile, report, selectivity, synthetic
-from .tape import Tape, validate
+from . import backtest, calendar, config, dashboard, live, profile, report, selectivity, stats, synthetic
+from .tape import DataError, Tape, check_lock, validate
 
 
 def main(argv=None) -> int:
@@ -22,7 +22,7 @@ def main(argv=None) -> int:
     q.add_argument("--overnight", action="store_true", help="18:00 the evening before to 09:30, for one experiment only")
     for name, h in (("validate", "check tapes"), ("levels", "POC, VAH, VAL"), ("selectivity", "outcome-blind filter rates")):
         q = sub.add_parser(name, help=h)
-        q.add_argument("tapes", nargs="+")
+        q.add_argument("tapes", nargs="+"), q.add_argument("--config", default=str(config.BASELINE))
     q = sub.add_parser("backtest", help="all combinations over a folder of tapes")
     q.add_argument("folder", help="folder of .npz tapes, or the word synthetic")
     q.add_argument("--symbol", default="NQ"), q.add_argument("--config", default=str(config.BASELINE))
@@ -35,6 +35,14 @@ def main(argv=None) -> int:
     q.add_argument("--exam", action="store_true"), q.add_argument("--workers", type=int, default=1)
     q = sub.add_parser("observe", help="read-only observer: event lines on standard input")
     q.add_argument("symbol"), q.add_argument("day"), q.add_argument("store"), q.add_argument("--out")
+    q.add_argument("--exam", action="store_true"), q.add_argument("--final", action="store_true", help="for a recorded sealed day")
+    q = sub.add_parser("autopilot", help="the autonomous loop on a recorded day, simulated fills only")
+    q.add_argument("previous", help="tape of the session before"), q.add_argument("tape")
+    q.add_argument("--limits", required=True, help="account limits, see config/limits.example.toml")
+    q.add_argument("--journal", required=True), q.add_argument("--config", default=str(config.BASELINE))
+    q.add_argument("--setup", default="B"), q.add_argument("--variation", default="reward")
+    q.add_argument("--no-trade", action="append", default=[], metavar="HH:MM-HH:MM", help="news window, New York time; repeatable")
+    q.add_argument("--exam", action="store_true"), q.add_argument("--final", action="store_true", help="for a sealed day (logged)")
     q = sub.add_parser("dashboard", help="one HTML page from saved result files")
     q.add_argument("out")
     for name in ("selectivity", "proxy", "proxy-prop", "report", "experiments"):
@@ -52,18 +60,19 @@ def main(argv=None) -> int:
             t.save(Path(a.out) / f"{t.symbol}_{t.day}{'_overnight' * a.overnight}.npz")
             show({"symbol": t.symbol, "day": t.day, **t.meta, **validate(t)})
     elif a.cmd in ("validate", "levels", "selectivity"):
-        f = {"validate": validate, "levels": lambda t: profile.levels(t).__dict__,
-             "selectivity": lambda t: selectivity.measure(t, config.load())}[a.cmd]
+        cfg = config.load(a.config)
+        f = {"validate": validate, "levels": lambda t: profile.levels(t, cfg["profile"]["value_area_pct"]).__dict__,
+             "selectivity": lambda t: selectivity.measure(t, cfg)}[a.cmd]
         show({Path(x).name: f(Tape.read(x)) for x in a.tapes})
     elif a.cmd == "backtest":
-        cfg, ins, ev, earlier = config.load(a.config), config.instrument(a.symbol), config.evaluation(), []
+        cfg, ins, ev = config.load(a.config), config.instrument(a.symbol), config.evaluation()
         if a.folder == "synthetic":
             tapes = synthetic.days(40, pull=0.0003, root=a.symbol)
             res = backtest.run(zip(tapes, tapes[1:]), cfg, ins)
+            ev = stats.by_share([d["day"] for d in res["days"]], ev)        # made-up days, so made-up split dates
         else:
             res = backtest.run_files(Path(a.folder).glob("*.npz"), cfg, ins, a.exam, a.workers)
-            earlier = report.open_final(a.folder, res, ev) if a.final else []
-        rep = report.build(res, ev, a.final, earlier, a.prop_paths)
+        rep = report.build(res, ev, a.final, a.prop_paths)
         if a.out:
             Path(a.out).write_text(json.dumps(rep, indent=1, default=str))
         if a.topstep_csv:
@@ -76,11 +85,22 @@ def main(argv=None) -> int:
         if a.out:
             Path(a.out).write_text(json.dumps(rep, indent=1))
         show(rep)
+    elif a.cmd == "autopilot":
+        from .execution import autopilot
+        show(autopilot.run_day(Tape.read(a.previous), Tape.read(a.tape), config.load(a.config), config.limits(a.limits),
+                               a.journal, a.setup, a.variation, a.exam, a.no_trade, a.final))
     elif a.cmd == "dashboard":
         print(dashboard.build(a.out, selectivity=a.selectivity, proxy=a.proxy, proxy_prop=a.proxy_prop, report=a.report,
                               experiments=a.experiments))
     elif a.cmd == "observe":
-        ob = live.Observer(a.symbol, date.fromisoformat(a.day), config.load(), live.LevelStore(a.store))
+        day, cfg = date.fromisoformat(a.day), config.load()
+        if day != datetime.now(calendar.NY).date():                         # today is the forward test; anything else is a look back
+            check_lock(day, a.exam, a.symbol)
+            if stats.part(a.day, config.evaluation()) == "final":
+                if not a.final:
+                    raise DataError(f"{day} is one of the sealed days")
+                report.look(cfg["meta"], config.instrument(a.symbol[:-2]), [a.day])
+        ob = live.Observer(a.symbol, day, cfg, live.LevelStore(a.store))
         print(ob.mode, file=sys.stderr)
         for line in sys.stdin:
             for o in ob.on_event(json.loads(line)):

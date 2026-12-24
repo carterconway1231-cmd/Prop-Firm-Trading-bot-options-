@@ -14,7 +14,8 @@ from pathlib import Path
 import numpy as np
 
 from . import calendar as cal
-from .observer import MidpointScorer, compare
+from .config import instrument
+from .observer import MidpointScorer, by_setup
 from .profile import Levels, levels
 from .signals import SignalEngine
 from .tape import DataError, Tape, validate
@@ -43,7 +44,10 @@ class LevelStore:
         if not p.exists():
             raise DataError(f"no profile for {symbol} on {cal.step(day, -1)}: collect it first, do not substitute")
         d = json.loads(p.read_text())
-        return Levels(**{**d, "hvn": tuple(d["hvn"])})
+        lv = Levels(**{**d, "hvn": tuple(d["hvn"])})
+        if (lv.symbol, lv.day) != (symbol, str(cal.step(day, -1))) or not lv.val <= lv.poc <= lv.vah or lv.volume <= 0:
+            raise DataError(f"{p.name} does not hold the levels its name promises")
+        return lv
 
 
 class Observer:
@@ -98,5 +102,7 @@ class Observer:
         return {"day": str(self.day), "symbol": self.symbol, "mode": self.mode, "data": check, "profile": saved,
                 "feed_latency_ms": {"median": float(np.median(lag)), "p99": float(np.quantile(lag, .99))} if len(lag) else None,
                 "opportunities": [o.to_dict() for o in self.engine.opportunities] if self.engine else [],
-                "comparison": compare(self.scorer.all) if self.engine else None,
+                "excluded": "" if check["ok_signals"] else "the session is not usable: " + "; ".join(check["errors"]),
+                "comparison": by_setup(self.scorer.all) if self.engine and check["ok_signals"] else None, "ambiguous": self.scorer.ambiguous,
+                "thresholds_calibrated": instrument(self.symbol[:-2]).calibrated,       # the 10 and 40 lots are NQ numbers
                 "note": "midpoint moves, not trading profit"}
