@@ -19,6 +19,15 @@ def usd(x) -> str:
     return f"-${-x:,.0f}" if x < 0 else f"${x:,.0f}"
 
 
+def pct_err(x, err) -> str:
+    """A share with its 95% simulation error, e.g. '71.2% +/- 0.6'."""
+    return pct(x) if x is None or err is None else f"{pct(x)} +/- {100 * err:.1f}"
+
+
+def gate_word(gate_pass) -> str:
+    return "n/a" if gate_pass is None else ("PASS" if gate_pass else "FAIL")
+
+
 def num(x, fmt="{:.1f}") -> str:
     return "n/a" if x is None else fmt.format(x)
 
@@ -51,13 +60,23 @@ def describe_setup(config: Config) -> list[str]:
 def gate_line(s: dict) -> str:
     if "gate_pass" not in s:
         return "Carter's gate: n/a (XFA stage not run)"
+    breach, still_open = s["p_breach_before_second_payout"], s.get("p_open_before_second_payout")
+    if s["gate_pass"] is None and breach is not None:
+        return (f"Carter's gate: n/a ({pct(still_open)} of funded accounts were still open without a second payout when the "
+                f"horizon ended, so the breach rate lies between {pct(breach)} and {pct(breach + still_open)}; the limit is "
+                f"{GATE_MAX_FUNDED_BREACH:.0%}. Try a longer --xfa-max-days)")
     if s["gate_pass"] is None:
         return ("Carter's gate: n/a (payout goal < 2: breach before the 2nd payout is not measured; "
                 "use --payout-goal 2 or more)")
-    verdict = "PASS" if s["gate_pass"] else "FAIL"
-    return (f"Carter's gate: {verdict}  (needs P(pass on first attempt) > {GATE_MIN_PASS:.0%}: {pct(s['p_first_attempt_pass'])}; "
-            f"funded breach before 2nd payout < {GATE_MAX_FUNDED_BREACH:.0%}: "
-            f"{pct(s['p_breach_before_second_payout'])})")
+    err_pass, err_breach = s.get("p_first_attempt_pass_err"), s.get("p_breach_before_second_payout_err")
+    close = [name for name, x, err, limit in (("the pass rate", s["p_first_attempt_pass"], err_pass, GATE_MIN_PASS),
+                                              ("the breach rate", breach, err_breach, GATE_MAX_FUNDED_BREACH))
+             if x is not None and err is not None and abs(x - limit) <= err]
+    return (f"Carter's gate: {gate_word(s['gate_pass'])}  (needs P(pass on first attempt) > {GATE_MIN_PASS:.0%}: "
+            f"{pct_err(s['p_first_attempt_pass'], err_pass)}; "
+            f"funded breach before 2nd payout < {GATE_MAX_FUNDED_BREACH:.0%}: {pct_err(breach, err_breach)})"
+            + (f"  Too close to call: {' and '.join(close)} is within the simulation error of the limit, use more --paths"
+               if close else ""))
 
 
 def summary_rows(s: dict) -> list[tuple[str, list[tuple[str, str]]]]:
@@ -79,6 +98,7 @@ def summary_rows(s: dict) -> list[tuple[str, list[tuple[str, str]]]]:
             ("P(first payout)", pct(s["p_first_payout"])),
             ("P(breach before first payout)", pct(s["p_breach_before_first_payout"])),
             ("P(breach before second payout)", pct(s["p_breach_before_second_payout"])),
+            ("P(still open without a second payout)", pct(s.get("p_open_before_second_payout"))),
             ("Mean number of payouts", num(s["mean_payouts"], "{:.2f}")),
             ("Expected net payout to trader", usd(s["expected_net_payout_per_funded"])),
         ]))
@@ -114,7 +134,7 @@ def format_optimizer(rows: list[dict], top: int = 15) -> str:
                    f"{usd(r['loss_stop']) if r['loss_stop'] else 'none':>9} {pct(r['p_pass']):>8} "
                    f"{pct(r['p_breach_before_second_payout']):>8} {usd(r['expected_cost']):>8} "
                    f"{num(r['pass_per_100'], '{:.2f}'):>9} {usd(r['net_ev']):>9} "
-                   f"{'' if r['gate_pass'] is None else ('PASS' if r['gate_pass'] else 'FAIL')}")
+                   f"{gate_word(r['gate_pass'])}")
     return "\n".join(out)
 
 
@@ -198,14 +218,14 @@ def build_page(path, s: dict, records: list[dict], source_text: str, config: Con
             f"<td class=num>{pct(r['p_pass'])}</td><td class=num>{pct(r['p_breach_before_second_payout'])}</td>"
             f"<td class=num>{usd(r['expected_cost'])}</td><td class=num>{num(r['pass_per_100'], '{:.2f}')}</td>"
             f"<td class=num>{usd(r['net_ev'])}</td>"
-            f"<td>{'' if r['gate_pass'] is None else ('PASS' if r['gate_pass'] else 'FAIL')}</td></tr>"
+            f"<td>{gate_word(r['gate_pass'])}</td></tr>"
             for r in opt_rows)
         opt_html = (f"<h2>Optimizer (report only, same seed for every row, best net EV first)</h2>"
                     f"<table class=opt>{head}{body}</table>")
     assumptions = "".join(f"<li>{html.escape(a)}</li>" for a in s.get("assumptions", ASSUMPTIONS))
     setup = "".join(f"<li>{html.escape(line)}</li>" for line in describe_setup(config))
     gate = gate_line(s)
-    gate_cls = "pass" if s.get("gate_pass") else "fail"
+    gate_cls = "pass" if s.get("gate_pass") else "fail" if s.get("gate_pass") is False else "open"
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Topstep 50K simulator</title>
 <style>
@@ -213,7 +233,7 @@ def build_page(path, s: dict, records: list[dict], source_text: str, config: Con
  .muted {{ color: {MUTED}; }}
  .box {{ border: 2px solid {ORANGE}; border-radius: 6px; padding: 8px 16px; background: #fff8f3; }}
  .gate {{ font-weight: 600; padding: 8px 12px; border-radius: 6px; }}
- .gate.pass {{ background: #e8f2fc; }} .gate.fail {{ background: #fdeceb; }}
+ .gate.pass {{ background: #e8f2fc; }} .gate.fail {{ background: #fdeceb; }} .gate.open {{ background: #f3f3f3; }}
  table {{ border-collapse: collapse; margin: 4px 0 12px; }}
  td, th {{ border-bottom: 1px solid #e5e5e5; padding: 3px 10px; text-align: left; }}
  td.num {{ text-align: right; font-variant-numeric: tabular-nums; }}

@@ -1,7 +1,7 @@
 """propbot is research only (2026-12-19 safety audit): it backtests and simulates, and has no broker,
 account or order-placing code path. These tests keep it that way. If a live path is ever added, it must
-first get the same hard account pin as Copy-Cat (Robinhood account 955800222 only) and Carter's written
-"go live", and these tests must be replaced on purpose, not loosened.
+first get a hard account pin and Carter's written "go live", and these tests must be replaced on purpose, not
+loosened.
 topstep_sim (the Topstep 50K simulator) is held to the same rules."""
 import ast
 from pathlib import Path

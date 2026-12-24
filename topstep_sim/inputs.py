@@ -38,6 +38,24 @@ def check_lock(when: pd.Series, exam: bool = False, source: str = "trade log") -
             f"{source}: {int(locked.sum())} trade(s) dated 2025-01-01 or later (latest {last}) are inside "
             "the locked exam years (2025-26); pass --exam (Python: exam=True) only with Carter's OK")
 
+
+def full_dates(col: pd.Series, source: str) -> pd.Series:
+    """The column as text, but only when every row shows a date with a four-digit year (same as propbot/data.py).
+
+    pandas reads '26-11-12' as 2012-11-26 and the number 20261112 as a moment in 1970, so bars or trades from the
+    locked years looked old and passed the lock. A row without a date is refused too: it used to drop out unseen."""
+    text = col.astype("string").str.strip()
+    empty = text.isna() | text.str.lower().isin(["", "nan", "nat", "none"])
+    if empty.any():
+        raise ValueError(f"{source}: {int(empty.sum())} row(s) have no date")
+    day = text.str.replace(r"\d{1,2}:\d{2}.*$", "", regex=True)      # without the clock time
+    short = ~day.str.contains(r"(?<!\d)(?:19|20)\d{2}(?:\d{4})?(?!\d)", regex=True)
+    if short.any():
+        raise ValueError(f"{source}: {int(short.sum())} date(s) without a four-digit year, first {text[short].iloc[0]!r}; "
+                         "write dates as YYYY-MM-DD")
+    return text
+
+
 Trade = tuple[float, float]
 Day = tuple[Trade, ...]
 
@@ -144,9 +162,9 @@ class TradeLogInput:
         if "pnl" not in df.columns:
             raise ValueError("trade log needs a 'pnl' column")
         if "date" in df.columns:
-            when = _parse_times(df["date"])
+            when = _parse_times(df["date"], source)
         elif "exit_time" in df.columns:          # propbot trades CSV
-            when = _parse_times(df["exit_time"])
+            when = _parse_times(df["exit_time"], source)
         else:
             raise ValueError("trade log needs a 'date' column (or propbot's 'exit_time')")
         check_lock(when, exam=exam, source=source)
@@ -207,9 +225,10 @@ class TradeLogInput:
         return out[:n]
 
 
-def _parse_times(col: pd.Series) -> pd.Series:
+def _parse_times(col: pd.Series, source: str = "trade log") -> pd.Series:
     """Naive timestamps are taken as they are. Timestamps with UTC offsets (which change across
     DST, e.g. -06:00 / -05:00) are converted to exchange time (Chicago) and made naive."""
+    col = full_dates(col, source)
     try:
         when = pd.to_datetime(col)
     except ValueError:
