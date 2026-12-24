@@ -14,7 +14,7 @@ from propbot import research as R
 # Refresh by copying the files from the vault (Tools/quant-library/{gate,validation}.py,
 # Tools/book-methods/book_methods.py) into propbot/overfit/ and updating the hash here.
 VENDORED = {
-    "gate.py": "745b7eb31ee547a4f045afd91be20b136f051b74cae9ea734b12d0e8258b6568",
+    "gate.py": "d257bd7a203d6961879e6bdb357d63bb0c82a9776803c4f6ec03e50218dceee5",
     "validation.py": "bea911ee0540aa3fb31ed14601a3596b275ce4b27bfe8f4113ab5f9b8eefad02",
     "book_methods.py": "ce029e9949d622a8b5cd8ac17afd35c656a06e476bcf11236e8e86b62f56844b",
 }

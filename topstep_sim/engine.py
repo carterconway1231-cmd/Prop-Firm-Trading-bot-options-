@@ -382,8 +382,9 @@ def run_paths(source, config: Config, n_paths: int, seed: int | None = 7,
 
 def mc_error(p: float | None, n: int) -> float | None:
     """95% simulation error of a share p measured on n paths (+/-). It shows only the luck of the draw in the
-    simulation, not how little a short trade log says about the strategy."""
-    return None if p is None or not n else 1.96 * math.sqrt(max(0.0, p * (1 - p)) / n)
+    simulation, not how little a short trade log says about the strategy. Never zero: after n paths that all went the
+    same way, up to 3 in n could still go the other way (the rule of three)."""
+    return None if p is None or not n else max(1.96 * math.sqrt(max(0.0, p * (1 - p)) / n), min(1.0, 3 / n))
 
 
 def _median(values):
@@ -435,9 +436,10 @@ def summarize(records: list[dict], config: Config) -> dict:
         s["net_ev"] = s["expected_net_payout"] - s["expected_all_fees"]
         if config.xfa.payout_goal < 2:
             # the XFA stops at the first payout, so a breach between payouts 1 and 2 can never
-            # be seen: the funded-breach number and the gate cannot be measured on this horizon
+            # be seen: the funded-breach number cannot be measured on this horizon. A pass rate that is
+            # already too low fails the gate all the same
             s["p_breach_before_second_payout"] = s["p_open_before_second_payout"] = None
-            s["gate_pass"] = None
+            s["gate_pass"] = False if s["p_first_attempt_pass"] <= GATE_MIN_PASS else None
         else:
             breach, still_open = s["p_breach_before_second_payout"], s["p_open_before_second_payout"]
             if s["p_first_attempt_pass"] <= GATE_MIN_PASS or breach is None or breach >= GATE_MAX_FUNDED_BREACH:

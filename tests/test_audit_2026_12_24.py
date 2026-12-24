@@ -27,7 +27,8 @@ def bars_csv(tmp_path, stamps):
     return path
 
 
-NO_FULL_YEAR = ["26-11-12 08:30:00", "26-11-12", "261112", "12-Nov-26", "26-11-12 20:26:00"]
+NO_FULL_YEAR = ["26-11-12 08:30:00", "26-11-12", "261112", "12-Nov-26", "26-11-12 20:26:00",
+                "26-11-12 2030", "26-11-12T2030", "261112 2030", "26-11-12 2012", "11/12/26 2024", "Nov 12 26 2024"]
 
 
 @pytest.mark.parametrize("stamp", NO_FULL_YEAR)
@@ -49,7 +50,10 @@ def test_one_bad_row_among_good_ones_is_named(tmp_path):
 
 
 @pytest.mark.parametrize("stamp,day", [("2024-11-12 08:30:00", "2024-11-12"), ("20241112", "2024-11-12"),
-                                       ("11/12/2024 08:30", "2024-11-12"), ("2024-11-12T08:30:00", "2024-11-12")])
+                                       ("11/12/2024 08:30", "2024-11-12"), ("2024-11-12T08:30:00", "2024-11-12"),
+                                       ("20241112 083000", "2024-11-12"), ("2024/11/12 08:30", "2024-11-12"),
+                                       ("12-Nov-2024 08:30", "2024-11-12"), ("Nov 12 2024 08:30", "2024-11-12"),
+                                       ("2024-11-12 2030", "2024-11-12")])
 def test_full_years_are_read_as_before(tmp_path, stamp, day):
     assert str(D.load_bars(bars_csv(tmp_path, [stamp])).index[0].date()) == day
 
@@ -119,6 +123,23 @@ def test_lifecycle_names_an_unknown_split(harness):
         lifecycle("dev,houldout")
 
 
+def test_lifecycle_counts_a_split_named_twice_once(harness, capsys):
+    """dev,dev merged the same trades twice, so the printed result came from doubled days."""
+    lifecycle("dev")
+    once = capsys.readouterr().out
+    lifecycle("dev,dev")
+    assert capsys.readouterr().out == once
+    lifecycle("holdout,holdout")
+    assert len((harness / "looks" / "access_log.csv").read_text().splitlines()) == 2      # the header and one look
+
+
+@pytest.mark.parametrize("end", ["24-12-22", "12/22/24", "22 Dec 24"])
+def test_the_end_date_needs_its_full_year_too(harness, end):
+    """pandas reads '24-12-22' as 24 December 2022, which moves the years that count as reserved."""
+    with pytest.raises(SystemExit, match="four-digit year"):
+        cli.main(["lifecycle", "--market", "MES", "--params", json.dumps(PARAMS), "--paths", "5", "--end", end])
+
+
 def test_looks_in_the_old_log_still_count(harness, capsys):
     (harness / "results" / "access_log.csv").write_text(
         'logged_at,split,protocol,market,params\n2026-12-01T00:00:00+00:00,holdout,abc,MES,"{}"\n')
@@ -145,6 +166,28 @@ def test_an_account_that_is_never_paid_does_not_pass():
     assert s["gate_pass"] is None
     line = report.gate_line(s)
     assert "n/a" in line and "PASS" not in line
+
+
+def test_a_clear_fail_is_said_even_when_the_breach_rate_is_not_measured():
+    bad = ParametricInput(win_rate=0.2, avg_win=100, avg_loss=500, trades_per_day=2.0)
+    s = simulate(bad, make_config(payout_goal=1), n_paths=100)
+    assert s["gate_pass"] is False
+    line = report.gate_line(s)
+    assert "FAIL" in line and "not measured" in line
+
+
+def test_a_handful_of_paths_never_claims_zero_error():
+    good = ParametricInput(win_rate=0.75, avg_win=400, avg_loss=250, trades_per_day=2.0)
+    s = simulate(good, make_config(), n_paths=3)
+    assert s["p_first_attempt_pass"] == 1.0 and s["p_first_attempt_pass_err"] > 0.5
+    assert "Too close to call" in report.gate_line(s)
+
+
+def test_a_blank_result_in_a_trade_log_is_refused():
+    """It became NaN and wiped out the balance of that path, so a passing log printed FAIL."""
+    log = pd.DataFrame({"date": ["2023-01-02", "2023-01-03", "2023-01-04"], "pnl": [400.0, None, 400.0]})
+    with pytest.raises(ValueError, match="1 row.* pnl"):
+        TradeLogInput.from_frame(log)
 
 
 def test_a_good_strategy_still_passes_and_a_bad_one_still_fails():

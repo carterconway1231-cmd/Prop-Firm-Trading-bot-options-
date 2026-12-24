@@ -39,6 +39,12 @@ def check_lock(when: pd.Series, exam: bool = False, source: str = "trade log") -
             "the locked exam years (2025-26); pass --exam (Python: exam=True) only with Carter's OK")
 
 
+# a whole date at the start of the text: year first, or year last behind a day and a month. A year found anywhere else
+# may be a clock time: in "26-11-12 2030" the 2030 is half past eight
+FULL_DATE = (r"(?:(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}|(?:19|20)\d{6}"
+             r"|\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3,9})[-/. ](?:19|20)\d{2}|[A-Za-z]{3,9}\.? \d{1,2},? (?:19|20)\d{2})(?=[\sT]|$)")
+
+
 def full_dates(col: pd.Series, source: str) -> pd.Series:
     """The column as text, but only when every row shows a date with a four-digit year (same as propbot/data.py).
 
@@ -48,8 +54,7 @@ def full_dates(col: pd.Series, source: str) -> pd.Series:
     empty = text.isna() | text.str.lower().isin(["", "nan", "nat", "none"])
     if empty.any():
         raise ValueError(f"{source}: {int(empty.sum())} row(s) have no date")
-    day = text.str.replace(r"\d{1,2}:\d{2}.*$", "", regex=True)      # without the clock time
-    short = ~day.str.contains(r"(?<!\d)(?:19|20)\d{2}(?:\d{4})?(?!\d)", regex=True)
+    short = ~text.str.match(FULL_DATE)
     if short.any():
         raise ValueError(f"{source}: {int(short.sum())} date(s) without a four-digit year, first {text[short].iloc[0]!r}; "
                          "write dates as YYYY-MM-DD")
@@ -172,6 +177,8 @@ class TradeLogInput:
             raise ValueError("mae_unknown must be 'conservative' or 'close'")
 
         pnl = df["pnl"].astype(float) * risk_scale
+        if pnl.isna().any():
+            raise ValueError(f"{source}: {int(pnl.isna().sum())} row(s) without a pnl; fill them in or take them out")
         if gross:
             pnl = pnl - commission * contracts
         if "mae" in df.columns:

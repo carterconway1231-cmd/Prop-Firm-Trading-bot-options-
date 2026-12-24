@@ -74,7 +74,8 @@ def gate_line(s: dict) -> str:
              if x is not None and err is not None and abs(x - limit) <= err]
     return (f"Carter's gate: {gate_word(s['gate_pass'])}  (needs P(pass on first attempt) > {GATE_MIN_PASS:.0%}: "
             f"{pct_err(s['p_first_attempt_pass'], err_pass)}; "
-            f"funded breach before 2nd payout < {GATE_MAX_FUNDED_BREACH:.0%}: {pct_err(breach, err_breach)})"
+            f"funded breach before 2nd payout < {GATE_MAX_FUNDED_BREACH:.0%}: "
+            f"{'not measured' if breach is None else pct_err(breach, err_breach)})"
             + (f"  Too close to call: {' and '.join(close)} is within the simulation error of the limit, use more --paths"
                if close else ""))
 

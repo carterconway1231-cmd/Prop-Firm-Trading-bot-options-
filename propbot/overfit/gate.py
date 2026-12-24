@@ -110,6 +110,10 @@ _ISO = re.compile(r"^\d{4}-\d{2}-\d{2}")
 _YMD = re.compile(r"^\d{8}$")
 _FORMATS = ("%Y_%m_%d", "%m/%d/%Y", "%d/%m/%Y", "%Y/%m/%d", "%m-%d-%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y.%m.%d",
             "%d-%b-%Y", "%d %b %Y", "%b %d %Y", "%b %d, %Y")
+# a whole date at the start of the text; a year found anywhere else may be a clock time ("26-11-12 2012" is 8:12 PM)
+_WHOLE = re.compile(r"(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,? )?(?:(?:19|20)\d{2}[-/._]\d{1,2}[-/._]\d{1,2}"
+                    r"|(?:19|20)\d{6}|\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3,9})[-/. ](?:19|20)\d{2}"
+                    r"|[A-Za-z]{3,9}\.? \d{1,2},? (?:19|20)\d{2})(?=[\sT]|$)", re.I)
 _NAT = np.datetime64("NaT", "D")
 
 
@@ -161,7 +165,7 @@ def _one_date(x):
                     try:                                         # anything else pandas can read (fails closed)
                         import pandas as pd
                         t = pd.to_datetime(x, errors="coerce")
-                        if t is not pd.NaT and t is not None and str(t.year) in x:
+                        if t is not pd.NaT and t is not None and _WHOLE.match(x) and str(t.year) in x:
                             v = np.datetime64(str(t)[:10], "D")
                     except (ImportError, ValueError, TypeError, OverflowError):
                         pass

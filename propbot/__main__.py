@@ -102,7 +102,7 @@ def cmd_lifecycle(args):
     if not markets:
         raise SystemExit("No market has a dev-gate candidate; pass --params and --market to simulate anyway.")
     lc = proto["lifecycle"]
-    splits = [s.strip() for s in args.splits.split(",") if s.strip()]
+    splits = list(dict.fromkeys(s.strip() for s in args.splits.split(",") if s.strip()))   # a split named twice counts once
     unknown = [s for s in splits if s not in ("dev", "validation", "holdout")]
     if unknown or not splits:
         raise SystemExit(f"unknown split {', '.join(unknown) or args.splits!r}; use dev, validation or holdout")
@@ -124,7 +124,7 @@ def cmd_lifecycle(args):
         days = [merged[d] for d in sorted(merged)]
         out = L.simulate(days, proto["firm"], args.paths or lc["paths"], lc["block_days"], lc["seed"])
         print(f"lifecycle  market={mkt}  params={json.dumps(params, sort_keys=True)}  tf={tf}m  "
-              f"splits={args.splits}  days={len(days)}")
+              f"splits={','.join(splits)}  days={len(days)}")
         for k, v in out.items():
             print(f"  {k:28s} {v:,.3f}" if isinstance(v, float) else f"  {k:28s} {v}")
         verdict, why = R.lifecycle_verdict(out, proto["firm"])
