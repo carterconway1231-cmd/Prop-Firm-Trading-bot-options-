@@ -17,3 +17,29 @@ Research and simulation for futures prop-firm accounts. Nothing here trades: no 
   topstep_sim refuses trade logs with 2025+ trades; both open only with `--exam` (Python `exam=True`), Carter's OK only.
 - Carter's gate: first-attempt pass > 70% and funded breach before the 2nd payout < 30%. Report, never auto-buy.
 - $0 spend without Carter's OK. Decisions and results go to the Stock-Bots-Brain vault (`Research/Prop firm/`).
+
+## Working rules (Carter, every session)
+
+- Never apologize for a mistake, just fix it.
+- When something is needed from Carter, give simple numbered step-by-step directions.
+- Never compact. Never keep working above 300-400k tokens: as a chat gets long (about 300k), use the `handoff`
+  skill without being asked, then continue in a fresh task from that handoff.
+- Large or complicated work: plan mode first, without being asked (`plan-first` skill).
+- Use the fewest skills, connectors, MCP servers and plugins the task needs.
+- Keep this file concise and descriptive, 50-100 lines.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `topstep_sim/rules.py`, `engine.py` | Topstep rules with their source files; the simulated account |
+| `topstep_sim/inputs.py`, `optimize.py`, `report.py` | trade inputs, sizing search, report pages |
+| `propbot/data.py`, `engine.py`, `strategies.py` | bars, backtest engine, strategies |
+| `propbot/research.py`, `lifecycle.py`, `overfit/` | grid, validation and holdout steps; evaluation Monte Carlo; overfitting gate |
+| `protocol.toml` | the pre-registered research protocol |
+| `examples/` | sample trade logs and reports |
+
+## Where things go (Carter's vault, repo `Stock-Bots-Brain`)
+
+- Handoffs: `Manager/Handoff <date> <topic>.md`. Read the newest one on your topic before starting.
+- Carter's decisions: `Decision log.md`. Things only Carter can do: `Carter to-do.md`, as numbered steps.
