@@ -18,6 +18,7 @@ class Score:
     side: int
     signals: dict
     setup: str = ""
+    judged: bool = True                 # False: a trade without a known side, so the order-flow filters could not decide
     status: str = "pending"             # pending -> scored | missing_start | missing_end
     start_ts: int | None = None
     start_mid: float | None = None
@@ -33,6 +34,7 @@ class Move:
     level: int
     r: float
     reward: bool
+    judged: bool
 
 
 class MidpointScorer:
@@ -51,7 +53,7 @@ class MidpointScorer:
         elif opp.signals.get("price") and doubtful:
             self.after_silence += 1
         elif opp.signals.get("price"):
-            s = Score(opp.decision_ts, opp.side, dict(opp.signals), opp.setup)
+            s = Score(opp.decision_ts, opp.side, dict(opp.signals), opp.setup, opp.of_valid)
             self.open.append(s)
             self.all.append(s)
 
@@ -87,7 +89,7 @@ def _stats(xs: list[Score]) -> dict:
 
 def compare(scores: list[Score], variation: str = "reward") -> dict:
     kept = [s for s in scores if s.signals.get(variation)]
-    cut = [s for s in scores if not s.signals.get(variation)]
+    cut = [s for s in scores if s.judged and not s.signals.get(variation)]
     out = {"price_all": _stats(scores), f"{variation}_retained": _stats(kept), f"{variation}_rejected": _stats(cut)}
     if not scores:
         out["verdict"] = "no signals: no evidence either way"
@@ -116,7 +118,7 @@ def pool(reports: list[dict], rule: dict, ev: dict) -> dict:
     for r in usable:
         if len(s) >= rule["min_signals"] and len(days) >= rule["min_days"]:
             break
-        new = [Move(r["day"], x["decision_ts"], x["side"], x["move_ticks"], x["signals"]["reward"]) for x in r["scores"]
+        new = [Move(r["day"], x["decision_ts"], x["side"], x["move_ticks"], x["signals"]["reward"], x["judged"]) for x in r["scores"]
                if x["setup"] == rule["setup"] and x["status"] == "scored"]
         s, days = s + new, days | {t.day for t in new}
     out = {"sessions": len(reports), "usable": len(usable), "signals": len(s), "days": len(days), "last_day": max(days, default=None), "rule": rule,
@@ -124,7 +126,7 @@ def pool(reports: list[dict], rule: dict, ev: dict) -> dict:
     if not s:
         return {**out, "verdict": "NOT STARTED: no scored signal yet"}
     e = stats.cluster_mean(s, ev["criteria"]["bootstrap_paths"])
-    x = stats.incremental(s, {(t.decision_ts, t.level) for t in s if t.reward}, {**ev, "incremental": rule})
+    x = stats.incremental([t for t in s if t.judged], {(t.decision_ts, t.level) for t in s if t.reward}, {**ev, "incremental": rule})
     out |= {"move_ticks": {k: e[k] for k in ("mean", "lo", "hi")}, "smallest_provable_ticks": stats.detectable(e, 0.025),
             "reward_vs_price": {k.replace("mean_r", "ticks"): v for k, v in x.items()} | {"note": x["note"].replace("trades", "signals")}}
     if len(s) < rule["min_signals"] or len(days) < rule["min_days"]:

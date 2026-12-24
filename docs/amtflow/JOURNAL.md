@@ -10,7 +10,7 @@ table "Why studentized" came from one-off scripts that are not in the repository
   Real signals at a value-area edge have not been compared yet.
 - **The nearest test possible with free data failed.** Ten years of the failed-extension *shape* on one-minute bars: no sign that it beats random
   levels, and a clear loss after costs.
-- **The software was attacked on purpose.** My own checks and independent reviewers found more than 40 real faults. All are fixed, and every fault in the code has a test (section 4).
+- **The software was attacked on purpose.** My own checks and independent reviewers found more than 60 real faults. All are fixed, and every fault in the code has a test (section 4).
 - **Nothing is connected or running.** No live feed, no broker, no background job.
 
 ## 1. What was available on 2026-12-24
@@ -22,7 +22,7 @@ table "Why studentized" came from one-off scripts that are not in the repository
 | Tick history | Two free full days: NQU6 on 2026-08-24 and ESZ6 on 2026-11-09 (market by order, ticksstart on Hugging Face) |
 | One-minute bars | NQ 2015 to 2024 (mdelcristo on Hugging Face, MIT licence) |
 | Topstep rules | All six help pages opened. The lines that matter for a bot are quoted in `docs/topstep-rules-2026-12-24/`. The Combine and Express Funded pages are unchanged since 12-18; the other four had not been saved before |
-| ProjectX documentation | Blocked from here. No feed bridge was written |
+| TopstepX (ProjectX) documentation | [Read](../topstep-rules-2026-12-24/automation-rules.md#what-the-topstepx-projectx-api-offers). It offers live quotes and trades, but only bars as history. A read-only feed is written and was tested with a pretend server. It has never met the real service |
 | The nine videos | Full automatic captions of videos 4, 5 and 8. Earlier notes for 1, 3, 7 and 9. YouTube refused 2 and 6 twice (bot check, not bypassed) |
 
 The two tick days are from 2026, a locked exam year. They were used to check the software and to count signals, **never** to look at profit.
@@ -212,7 +212,26 @@ corrected and checked by hand, the install in an empty environment.
 - After a restart an ordinary pause between two trades looked like a silent feed, so good signals were refused. The restart now also reads when quotes arrived.
 - The observer scored signals right after a silence, although the loop refuses them. Both now use the same detector, and such signals are counted apart.
 - Trades far away from the market and days full of short holes passed the data check. Now both are refused (limits in [SPEC section 1](SPEC.md#1-market-and-data)).
+- A feed that marks the wrong side as the aggressor passed the data check too, although it would turn every order-flow signal around. Now the price moves are
+  compared with the side of their trade. On the real days 12% (NQ) and 2% (ES) go against it. Reversed sides give 88% and 98%; above 40% the day is refused.
+- My first version of that check compared each trade with the quote just before it and refused above 5%. That would have thrown out good live days: trades that arrive
+  0.2 ms after the quotes are enough (9% on NQ, 44% on ES). No signal reads a quote, so this is only a warning now.
+- A trade without a known side made its signal count as "rejected by Reward", although Reward could not judge it. Now it is in neither group.
+- A signal was scored although the last seconds of its minute were missing, when the feed came back just after the end of that minute. The loop already refused those.
+- A feed that runs 15 minutes late, or a wrong clock, would have counted as a good day, and the data of another contract too. Now each line names its contract, and
+  the delay of the trades is checked before anything is stored.
 - The loop and the backtest disagreed about a print exactly on the time limit, and about when an intrabar trade ends.
+
+**The live feed, before its first use** (three independent reviewers ran it against pretend servers)
+- Before Python 3.13 a Windows clock moves in steps of about 16 ms, so quotes and trades would have lost their order. Now each message gets its own, later time.
+- The data could stand still while the line still answered, and nobody would have noticed. Now 15 seconds without a quote or a trade lead to a new connection. A line that
+  is dead for 40 seconds leaves a hole of 42 seconds, which a day survives (the limit is 60).
+- A click into a Windows window holds everything the program prints, and the recording waited with it. In a Linux window held for 35 seconds nothing is lost now.
+- After a mistyped key an empty day was written, and then the same command was refused. Now nothing is written without data.
+- A redirect would have carried the login token to another address. Now none is followed.
+- A slow clock could bring the same trade twice after a short break, and when only one side of a quote moved, the market looked locked for a moment.
+- A quote without a time stopped the whole day. The times are only needed on trades.
+- A broken connection, a missing library or a cut answer filled the window with program text. Now each is one plain line.
 
 **Locks and seals**
 - The sealed final days could be opened by calling the code directly, by using only part of the tapes, or by adding one made-up tape. All three are closed, and there is one log
@@ -250,7 +269,7 @@ Found on 2026-12-24. **Nothing was bought, and I advise against buying now:** th
 | Log live trades and quotes on your own PC | NQ from now on, about 200 failed extensions a year (about 150 trades) | No extra cost with a feed you already have | Forward test (`observe --tape`). Slow, but nobody has seen those days |
 | Databento | NQ trades and quotes from CME, many years | By size; the exact price shows before you buy | Best for the backtest. Take market by order (MBO), the only kind the importer reads |
 | ticksstart | NQ market-by-order files, 2022 to 2026 | One week free by email; $299 for 52 weeks; $1,199 for all | Works with the importer today, but 2021 is missing, so the first question would stay "not asked yet" |
-| TopstepX API | Live trades and quotes | $14.50 a month with the Topstep code, plus an active account | Forward test, and the only data its orders may be based on |
+| TopstepX API | Live trades and quotes from now on. Its history has bars only | $14.50 a month with the Topstep code, plus an active account | Forward test, and the only data its orders may be based on |
 
 ## 6. Sources
 
@@ -258,8 +277,10 @@ Found on 2026-12-24. **Nothing was bought, and I advise against buying now:** th
   [Live Funded parameters](https://help.topstep.com/en/articles/10657969-live-funded-account-parameters),
   [what and when to trade](https://help.topstep.com/en/articles/8284206-when-and-what-products-can-i-trade),
   [prohibited conduct](https://help.topstep.com/en/articles/10296582-prohibited-conduct)
+- TopstepX API: [ProjectX documentation](https://gateway.docs.projectx.com/), and Microsoft's
+  [SignalR protocol](https://github.com/dotnet/aspnetcore/blob/main/src/SignalR/docs/specs/HubProtocol.md), which its live feed uses
 - Data: [NQ market by order](https://huggingface.co/datasets/ticksstart/cme-nq-futures-order-book-mbo-1-day),
   [NQ one-minute bars](https://huggingface.co/datasets/mdelcristo/NQ-F_1min_OHLCV_Parquet),
   [Databento CME](https://databento.com/docs/venues-and-datasets/glbx-mdp3), [Databento prices](https://databento.com/pricing-preview)
-- Holidays: [CME calendar](https://www.cmegroup.com/tools-information/holiday-calendar/) (blocked from here; the short session on 12-24 was confirmed with
+- Holidays: [CME calendar](https://www.cmegroup.com/tools-information/holiday-calendar/) (the site refuses programs, so the short session on 12-24 was confirmed with
   [a third-party calendar](https://www.financecalendar.com/event/cme-futures-christmas-eve-2026-early-close/))

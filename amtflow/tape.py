@@ -14,6 +14,8 @@ LOCK_START = date(2025, 1, 1)          # the vault's 2025-26 lock
 FAR = 100                               # ticks; on the two real days no trade was more than 32 away from both quotes around it
 WIDE = 20                               # ticks between bid and ask; the real days had 1 and 2 most of the time
 SILENT = 0.01                           # share of the session spent in pauses of more than 2 seconds; the real days had none
+AGAINST = 0.4                           # share of price moves against the side of their trade: 0.12 (NQ) and 0.02 (ES) on the real days, 0.5 for meaningless sides
+STEP = 0.05                             # share of trades that contradict the quote just before; the real days had 0.0002 (NQ) and 0.004 (ES)
 
 
 class DataError(ValueError):
@@ -111,7 +113,12 @@ def validate(t: Tape) -> dict:
     if gap > max_gap_s:
         errors.append(f"{gap:.0f}s without a trade (incomplete session?)")
     unknown = float(t.t_sz[t.t_side == UNKNOWN].sum() / t.t_sz.sum())
-    qerr, silent, n = [], None, len(t.q_ts)
+    qerr, silent, by_quote, n = [], None, None, len(t.q_ts)
+    move, by = np.sign(np.diff(t.t_px)), t.t_side[1:]
+    told = (move != 0) & (by != UNKNOWN)
+    by_move = float((move != by)[told].mean()) if told.any() else None         # needs no quotes, so it does not matter which of the two arrives first
+    if told.any() and by_move > AGAINST:
+        qerr.append(f"{by_move:.0%} of the price moves go against the side of their trade (sides reversed or without meaning)")
     if n and t.kind == "rth":
         g = np.diff(np.sort(np.concatenate([edges, t.q_ts]), kind="stable"))
         silent = float(g[g > 2e9].sum() / (c - o))
@@ -134,10 +141,17 @@ def validate(t: Tape) -> dict:
         off = np.minimum(*(np.maximum(t.q_bid[j] - t.t_px, t.t_px - t.q_ask[j]) for j in (np.maximum(i - 1, 0), np.minimum(i, n - 1))))
         if (off > FAR).any():
             errors.append(f"{(off > FAR).sum()} trades more than {FAR} ticks away from the quotes just before and after")
+        i = np.searchsorted(t.q_ts, t.t_ts, "left") - 1         # strictly before: the quote that the trade itself moved comes after it
+        near, far = np.where(t.t_side > 0, (t.q_ask[i], t.q_bid[i]), (t.q_bid[i], t.q_ask[i])) * t.t_side
+        ok, px = (i >= 0) & (t.t_side != UNKNOWN), t.t_px * t.t_side
+        good, bad = (ok & (px >= near)).sum(), (ok & (px <= far)).sum()
+        if good + bad and (by_quote := float(bad / (good + bad))) > STEP:
+            warnings.append(f"{by_quote:.1%} of the trades contradict the quote just before them: quotes and trades are out of step")
     if unknown == 1.0:
         qerr.append("no aggressor side")
     elif unknown:
         warnings.append(f"{unknown:.3%} of volume has no aggressor side")
     return {"errors": errors + qerr, "warnings": warnings, "trades": len(t.t_ts), "volume": int(t.t_sz.sum()),
             "quotes": n, "longest_trade_gap_s": round(gap, 3), "silent_share": silent, "unknown_side_share": unknown,
+            "sides_against_moves": by_move, "sides_against_quotes": by_quote,
             "ok_profile": not errors, "ok_signals": not errors and not qerr}

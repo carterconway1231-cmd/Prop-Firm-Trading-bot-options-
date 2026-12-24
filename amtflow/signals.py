@@ -294,7 +294,7 @@ class Ear:
 
     def doubts(self, o: Opportunity, now: int) -> bool:
         """May something be missing behind this signal? A developing profile uses the whole day, so there one silence is enough."""
-        return o.unsure or bool(self.engine.dev and self.silences) or now - self.last_trade > self.quiet
+        return o.unsure or bool(self.engine.dev and self.silences) or now - self.last_trade > self.quiet or now - self.heard > self.hb
 
 
 def run_tape(tape, levels: Levels, cfg: dict) -> list[Opportunity]:

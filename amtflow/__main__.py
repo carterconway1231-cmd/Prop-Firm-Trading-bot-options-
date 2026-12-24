@@ -135,15 +135,18 @@ def main(argv=None) -> int:
         else:
             feed = map(json.loads, sys.stdin)
         ob = live.Observer(a.symbol, day, cfg, live.LevelStore(a.store))
-        print(ob.mode, file=sys.stderr)
         try:
-            for e in feed:
+            for i, e in enumerate(feed):
+                if not i:
+                    print(ob.mode, file=sys.stderr)                     # not earlier: the feed may still be asking for the key in this window
                 if e["rx"] >= ob.c:                                         # the feed may go on, but the session is over
                     break
                 for o in ob.on_event(e):
                     print(json.dumps(o.to_dict()), flush=True)
         except KeyboardInterrupt:
             print("stopped by hand", file=sys.stderr)
+        if not ob.trades and not ob.quotes:                                 # a wrong key or an early stop: the same command must work again
+            raise DataError("no data arrived between 9:30 and 16:00 New York time, so nothing was written")
         rep = ob.finish(a.tape)
         if a.out:
             Path(a.out).write_text(json.dumps(rep, indent=1))
@@ -152,4 +155,7 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except DataError as e:
+        sys.exit(f"amtflow: {e}")

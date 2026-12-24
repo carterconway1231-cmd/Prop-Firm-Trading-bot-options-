@@ -15,7 +15,7 @@ change unnoticed.
 | Needed data | Every trade with size and aggressor side, plus every change of the best bid and ask, stamped with the time it **arrived**. Exchange times only measure the delay. Depth behind the best price is not kept |
 | Contract | The same dated contract today and yesterday, for example NQH7 on both days |
 | Days left out | Shortened sessions, the day after one, contract roll days |
-| Data refused | A pause of more than 60 seconds. More than 1% of the session in pauses over 2 seconds. A trade more than 100 ticks away from both the quote just before and the quote just after it. A spread over 20 ticks half of the time. More than 0.1% locked or crossed quotes. Times out of order. No aggressor side at all |
+| Data refused | A pause of more than 60 seconds. More than 1% of the session in pauses over 2 seconds. A trade more than 100 ticks away from both the quote just before and the quote just after it. A spread over 20 ticks half of the time. More than 0.1% locked or crossed quotes. Times out of order. No aggressor side at all. More than 40% of the price moves against the side of their trade, which means reversed sides (88% or more) or meaningless ones (50%). Live also: more than 1% of the trades over 5 seconds away from their exchange time, or a line about another contract |
 
 Prices are whole ticks. Times are UTC nanoseconds. Bad data is refused, never repaired. For yesterday's profile the trades are enough; today needs the
 quotes too. Made-up and real days never share a report.
@@ -118,8 +118,8 @@ another try.
   days with other rules, criteria, code or data is marked "not independent".
 - The bootstrap is studentized (it also resamples how uncertain each average is). The simpler version passed strategies with many small wins and
   rare big losses far too often ([journal, section 3](JOURNAL.md#3-changes-to-the-baseline-before-any-profit-test-on-ticks)).
-- **Reward against Price:** the trades Reward removes are judged on their own result, then against the ones it keeps. At least 50 of each. The other
-  filters are compared in the same way, as description only.
+- **Reward against Price:** the trades Reward removes are judged on their own result, then against the ones it keeps. At least 50 of each. A signal with a
+  trade of unknown side belongs to neither group, because Reward could not judge it. The other filters are compared in the same way, as description only.
 - **Walk-forward:** take the strategy with the best average R of 120 days (at least 20 trades), trade it on the next 40, move on. Information only.
 - Ranking uses the low end of the 95% range, never win rate or total profit.
 

@@ -1,4 +1,5 @@
 import copy
+import dataclasses
 from datetime import date
 
 import numpy as np
@@ -395,6 +396,20 @@ def test_incremental_answers_the_section_7_question():
     # The other edge at the same moment is another trade.
     d = stats.incremental([R(d, 1) for d in range(300)], {(d, "VAL") for d in range(300)}, EV)
     assert (d["kept"], d["rejected"]) == (0, 300)
+
+
+def test_a_trade_without_a_known_side_is_neither_kept_nor_rejected():
+    """The filter could not judge it, so it says nothing about what the filter removes. The Price result still counts it."""
+    from amtflow import report
+    rng = np.random.default_rng(1)
+    days = [dataclasses.replace(t, t_side=np.where(rng.random(len(t.t_ts)) < .002, 0, t.t_side)) for t in synthetic.days(12, per_second=5, pull=0.0003)]
+    res = backtest.run(list(zip(days, days[1:])), CFG, NQ)["days"]
+    trades = [t for d in res for t in d["trades"]]
+    known = {(o.decision_ts, o.level) for d in res for o in d["opportunities"] if o.of_valid}
+    price = [(t.decision_ts, t.level) in known for t in trades if report.name(t) == "B/price"]
+    s = report._split(res, trades, NQ, EV)
+    for x in (s["reward_vs_price"], *s["filters_vs_price"].values()):
+        assert x["kept"] + x["rejected"] == sum(price) < len(price) == s["results"]["B/price"]["trades"]
 
 
 def test_locked_days_need_the_exam_flag_on_every_path():

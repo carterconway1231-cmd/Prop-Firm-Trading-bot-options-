@@ -58,7 +58,9 @@ def _split(res: list[dict], trades: list, ins, ev: dict) -> dict:
     for s in out.values():
         if s["trades"]:
             s["detectable_r"] = stats.detectable(s["expectancy_r"], ev["criteria"]["alpha"] / len(FAMILY))
-    versus = {v: stats.incremental(rows["B/price"], k, ev) for v, k in kept.items()}
+    blind = {(o.decision_ts, o.level) for d in res for o in d["opportunities"] if not o.of_valid}       # a trade without a known side: the filters could not judge it
+    judged = [t for t in rows["B/price"] if (t.decision_ts, t.level) not in blind]
+    versus = {v: stats.incremental(judged, k, ev) for v, k in kept.items()}
     return {"days": len(days), "results": out, "skipped": {k: dict(v) for k, v in sorted(skips.items())},
             "reward_vs_price": versus.pop("reward"), "filters_vs_price": versus}        # the second is description only, without any correction for so many looks
 

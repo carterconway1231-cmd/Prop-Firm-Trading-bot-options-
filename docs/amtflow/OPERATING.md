@@ -1,7 +1,8 @@
 # Installation and operating instructions
 
-Everything here is research software. **It cannot place an order**: the package has no broker connection, no network code and no place
-for a password. There are three order "adapters": one refuses everything, the other two only simulate.
+Everything here is research software. **It cannot place an order**: the package `amtflow` has no broker connection, no network code and no place
+for a password. There are three order "adapters": one refuses everything, the other two only simulate. The only code that uses the network is the
+[TopstepX feed](#the-topstepx-feed), a separate folder that can read market data and nothing else.
 
 ## 1. Install (Mac, Windows or Linux computer)
 
@@ -23,7 +24,7 @@ All start with `.venv/bin/python -m amtflow` (Windows: `.venv\Scripts\python -m 
 |---|---|
 | `status` | New York time, session, contract, next day the baseline may trade |
 | `import-mbo FILE.parquet NQ tapes/ 2024-03-05 2024-03-06` | Turns market-by-order files into session tapes. Any other format needs its own small importer first |
-| `validate tapes/*.npz` | Checks gaps, silences, order, crossed or far away quotes, unknown sides. Bad tapes are refused later |
+| `validate tapes/*.npz` | Checks gaps, silences, order, crossed or far away quotes, unknown or reversed sides. Bad tapes are refused later |
 | `levels tapes/X.npz` | POC, VAH, VAL in prices and in ticks, and volume nodes, of one session |
 | `selectivity tapes/*.npz` | How often each confirmation is true, without looking at profit |
 | `backtest tapes/ --symbol NQ --out report.json` | The first question, and all 21 strategies on the development and validation days |
@@ -55,12 +56,12 @@ quotes. Some confirmations can never get an answer ([journal, R6](JOURNAL.md#r6-
 It reads one JSON object per line and prints a line for every signal attempt. Prices are whole ticks (price divided by 0.25).
 
 ```
-{"k": "q", "ts": 1798554600000000000, "rx": 1798554600012000000, "bid": 100400, "ask": 100402}
-{"k": "t", "ts": 1798554600100000000, "rx": 1798554600111000000, "px": 100402, "sz": 3, "side": 1}
+{"c": "NQH7", "k": "q", "ts": 1798554600000000000, "rx": 1798554600012000000, "bid": 100400, "ask": 100402}
+{"c": "NQH7", "k": "t", "ts": 1798554600100000000, "rx": 1798554600111000000, "px": 100402, "sz": 3, "side": 1}
 ```
 
-`q` is a quote and `t` a trade. `ts` is the exchange's time and `rx` the time it arrived, both in nanoseconds. `side` is 1 when the buyer was the
-aggressor, -1 for the seller, 0 if unknown.
+`c` is the dated contract; a line about another one ends the program. `q` is a quote and `t` a trade. `ts` is the exchange's time and `rx` the time it arrived,
+both in nanoseconds. `side` is 1 when the buyer was the aggressor, -1 for the seller, 0 if unknown.
 
 A normal day:
 
@@ -75,10 +76,42 @@ A normal day:
 `observe NQH7 2026-12-29 levels2/ --replay day.npz --out new/day.json --exam --final`. The two extra words are needed because every past day from 2025 on is locked; each
 run leaves a line in the log.
 
-**What is missing:** the small program that receives TopstepX data and writes these lines. It is not written, because the ProjectX
-documentation could not be opened from here and guessing field names would be worse than waiting. Topstep's rules (quoted in
-[automation-rules.md](../topstep-rules-2026-12-24/automation-rules.md)) say orders must come from your own device, with no VPS or VPN. So it will run on your PC, never
-here. Another platform's feed may be used to watch and to log, but Topstep prohibits trading on an external feed, so it can never lead to a TopstepX order.
+### The TopstepX feed
+
+`feed/topstepx.py` receives TopstepX's live quotes and trades and writes the lines above. **It has never met the real service.** It was written from the
+[official documentation](../topstep-rules-2026-12-24/automation-rules.md#what-the-topstepx-projectx-api-offers) and tested with a pretend server. It can log in,
+list contracts and subscribe to quotes and trades. It cannot see an account or send an order.
+
+It needs an active Topstep account, the API subscription ($29 a month, $14.50 with the Topstep code) and your own computer. Topstep forbids VPS, VPN and remote
+servers for its API, so it never runs in a cloud session. Nothing has been bought.
+
+Once:
+
+1. In the repository folder type `.venv\Scripts\pip install -r requirements-feed.txt`.
+2. On TopstepX open Settings, then API, and create a key. The key can trade on every account you have. Treat it like a password and never paste it into a chat.
+
+Every day before 9:30 New York time (Windows, in the Command Prompt, in the repository folder):
+
+1. Make sure that the computer does not go to sleep (Settings, System, Power).
+2. Type this on one line, with the day's own contract and date:
+   `.venv\Scripts\python -m feed.topstepx NQH7 --own-device | .venv\Scripts\python -m amtflow observe NQH7 2026-12-28 ..\amt-data\levels --out ..\amt-data\2026-12-28.json --tape ..\amt-data\2026-12-28.npz`
+3. Type your TopstepX user name, then paste the key with a right click. The key stays invisible and is not saved anywhere.
+4. Leave the window open until 16:00 New York time. After a minute it says how many quotes and trades have come and how late. It ends by itself. On Windows a click
+   into the window can freeze what it shows until you press Esc. The recording goes on meanwhile.
+
+Three numbers in the first day's report say whether the data is what I think it is:
+
+| Number | Good | If not |
+|---|---|---|
+| `sides_against_moves` | 0.02 to 0.2 | The documentation does not say whether "Buy" means that the buyer was the aggressor. Close to 1 it means the opposite, around 0.5 it means nothing; both are refused. Exactly 0 would mean that the side is only guessed from the price move. Then ask before using any order-flow result |
+| `feed_latency_ms` | Above 0 and below 1000 | A wrong clock or a late feed. If more than 1% of the trades are over 5 seconds away from their exchange time, the day is refused and its tape is not kept |
+| `sides_against_quotes` | Below 0.05 | Quotes and trades are a little out of step. No signal reads a quote, so this is only a warning |
+
+If the line breaks, or no quote and no trade comes for 15 seconds, the feed connects again. It waits at least 5 seconds first, so the observer always notices the
+hole. If TopstepX sends anything that the documentation does not describe, the feed stops and shows that message. Copy the message into a new chat; it holds market
+data only. If nothing arrived at all, for example after a mistyped key, nothing was written and the same command works again.
+
+Another platform's feed may be used to watch and to log, but Topstep prohibits trading on an external feed, so it can never lead to a TopstepX order.
 
 **Next possible dates:** collect on Monday 2026-12-28 and observe on Tuesday 2026-12-29. December 24 is a short day, the 25th is closed,
 and the 28th follows a short day, so none of them can be a signal day.
@@ -112,7 +145,7 @@ All of these are still closed, and each needs its own decision from you:
 - [ ] A strategy that passes the final test on real tick data. None has.
 - [ ] A forward test on live data that agrees with it.
 - [ ] A connected adapter, written against the official ProjectX documentation and tested for lost messages and partial fills.
-- [ ] A check for a late feed. The loop notices when data stops, not when it arrives late. Only the observer measures the delay today.
+- [ ] A check for a late feed in the loop. It notices when data stops, not when it arrives late. The observer measures the delay, but only at the end of the day.
 - [ ] Your written OK for one named account and one named risk file. This includes Practice accounts.
 - [ ] `LIVE_EXECUTION_ENABLED` changed in the code, in a reviewed pull request.
 
@@ -122,7 +155,7 @@ Live Funded accounts cannot use the API at all (Topstep help page 10657969, read
 
 | # | Component | Code | State |
 |---|---|---|---|
-| 1 | Market data ingestion | `adapters/mbo.py`, `tape.py`, `live.py` | Files work. No live connection |
+| 1 | Market data ingestion | `adapters/mbo.py`, `tape.py`, `live.py`, `feed/topstepx.py` | Files work. The live feed is written but has never met the real service |
 | 2 | Volume profile | `profile.py` | Done |
 | 3 | Auction context | `signals.py`, day labels in `backtest.py` | Done |
 | 4 | Order flow | `orderflow.py`, `signals.py` | Done |

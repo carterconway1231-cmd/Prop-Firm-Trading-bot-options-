@@ -9,7 +9,9 @@ Research and simulation for futures prop-firm accounts. Nothing here trades: no 
   add or change the test that pins the rule.
 - `amtflow/`: Auction Market Theory / volume profile / order-flow research (NQ first). Read `docs/amtflow/JOURNAL.md` before any new
   test and `docs/amtflow/SPEC.md` before touching a rule. Needs `requirements-research.txt` (it pulls in `requirements.txt`).
-- `docs/topstep-rules-2026-12-24/automation-rules.md`: what a bot may do at Topstep, in short quotes with links. This repo is public: no full page
+- `feed/topstepx.py`: read-only TopstepX market data for `amtflow observe`, the only network code here (needs `requirements-feed.txt`). Only Carter runs it, on
+  their own computer, never a cloud session. Two requests and two subscriptions; no account, order or position call may be added.
+- `docs/topstep-rules-2026-12-24/automation-rules.md`: what a bot may do at Topstep and what its API offers, in short quotes with links. This repo is public: no full page
   copies, no account details, no vault results. The manual playbook is in the vault (`Research/Prop firm/`).
 - Tests: `python -m pytest -q tests`. Run `tests/amtflow` and the rest side by side; each part takes about a minute.
 

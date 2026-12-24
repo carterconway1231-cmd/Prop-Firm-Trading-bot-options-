@@ -1,6 +1,9 @@
 import io
 import json
+import subprocess
+import sys
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -21,9 +24,9 @@ CFG, NQ = config.load(), config.instrument("NQ")
 
 
 def events(t, lag=3_000_000):
-    ev = [dict(k="t", ts=a - lag, rx=a, px=b, sz=c, side=d) for a, b, c, d in
+    ev = [dict(c=t.symbol, k="t", ts=a - lag, rx=a, px=b, sz=c, side=d) for a, b, c, d in
           zip(t.t_ts.tolist(), t.t_px.tolist(), t.t_sz.tolist(), t.t_side.tolist())]
-    ev += [dict(k="q", ts=a - lag, rx=a, bid=b, ask=c) for a, b, c in zip(t.q_ts.tolist(), t.q_bid.tolist(), t.q_ask.tolist())]
+    ev += [dict(c=t.symbol, k="q", ts=a - lag, rx=a, bid=b, ask=c) for a, b, c in zip(t.q_ts.tolist(), t.q_bid.tolist(), t.q_ask.tolist())]
     return sorted(ev, key=lambda e: (e["rx"], e["k"]))
 
 
@@ -60,12 +63,14 @@ def test_observer_collects_then_observes_and_equals_replay(two, tmp_path):
     assert r["thresholds_calibrated"] and r["excluded"] == ""
 
 
-def test_the_observer_doubts_what_the_loop_refuses(two, tmp_path):
-    """Both must know the same silences, or the forward test would score signals that the loop never trades."""
+@pytest.mark.parametrize("early, length", [(0, 20), (3.8, 5.3)])
+def test_the_observer_doubts_what_the_loop_refuses(two, tmp_path, early, length):
+    """Both must know the same silences, or the forward test would score signals that the loop never trades. The short one straddles the end of
+    the minute: the feed is back 1.5 seconds later, but nobody saw the last seconds before the decision."""
     a, b = two
     late = [o.decision_ts for o in run_tape(b, profile.levels(a), CFG) if o.setup == "B" and o.signals["price"] and not o.ambiguous]
-    holes = np.r_[np.random.default_rng(5).integers(b.t_ts[0], b.t_ts[-1], 60), late]           # some start right after a signal: that one is still good
-    keep = lambda ts: ~((ts[:, None] >= holes) & (ts[:, None] < holes + 20 * 10**9)).any(1)
+    holes = np.r_[np.random.default_rng(5).integers(b.t_ts[0], b.t_ts[-1], 60), np.array(late) - int(early * 1e9)]     # one starts right after a signal: that one is good
+    keep = lambda ts: ~((ts[:, None] >= holes) & (ts[:, None] < holes + int(length * 1e9))).any(1)
     t, q = keep(b.t_ts), keep(b.q_ts)
     c = Tape(b.symbol, b.day, b.t_ts[t], b.t_px[t], b.t_sz[t], b.t_side[t], b.q_ts[q], b.q_bid[q], b.q_ask[q], synthetic=True)
     ex = PaperExchange(CFG, NQ)
@@ -82,14 +87,15 @@ def test_the_observer_doubts_what_the_loop_refuses(two, tmp_path):
     mine = [o for o in r["opportunities"] if o["setup"] == "B" and o["signals"]["price"] and not o["ambiguous"]]
     refused = {ts for ts, why in pilot.log if "silent" in why}
     scored = {s["decision_ts"] for s in r["scores"] if s["setup"] == "B"}
-    assert refused and {o["decision_ts"] for o in mine} - scored == refused and r["after_silence"] >= len(refused) and set(late) & scored
+    assert refused and {o["decision_ts"] for o in mine} - scored == refused and r["after_silence"] >= len(refused)
+    assert bool(set(late) & scored) == (early == 0)
     assert r["comparison"] is None and "no data for" in r["excluded"] and r["profile"] == ""            # 5% of the day is missing
 
 
 def forward_day(day, moves, setup="B", **more):
-    """One saved observer file: `moves` are (60-second move in ticks, kept by Reward)."""
+    """One saved observer file: `moves` are (60-second move in ticks, kept by Reward or None when a side was unknown)."""
     return {"day": str(day), "symbol": "NQH7", "fingerprint": "x", "comparison": {}, "scores": [
-        {"decision_ts": i, "side": -1, "setup": setup, "status": "scored", "move_ticks": m, "signals": {"price": True, "reward": k}}
+        {"decision_ts": i, "side": -1, "setup": setup, "status": "scored", "move_ticks": m, "signals": {"price": True, "reward": k}, "judged": k is not None}
         for i, (m, k) in enumerate(moves)], **more}
 
 
@@ -106,6 +112,8 @@ def test_the_forward_test_is_judged_once():
     x = r["reward_vs_price"]
     assert (x["kept"], x["rejected"]) == (40, 20) and x["note"] == "the filter removes losing signals; the kept signals did better"
     assert x["kept_ticks"] == pytest.approx(9.2, abs=.1) and x["rejected_ticks"] == pytest.approx(-7.5)
+    y = go([forward_day(d0 + timedelta(i), [(9, True), (8, True), (-7, False), (99, None)]) for i in range(20)])            # what Reward could not judge is not rejected
+    assert y["signals"] == 80 and (y["reward_vs_price"]["kept"], y["reward_vs_price"]["rejected"], y["reward_vs_price"]["rejected_ticks"]) == (40, 20, -7)
     later = [forward_day(d0 + timedelta(40 + i), [(-500, True)]) for i in range(30)]
     assert go(good + later)["verdict"] == r["verdict"] and go(later[::-1] + good[::-1])["move_ticks"] == r["move_ticks"]      # later days change nothing
     few = go([forward_day(d0 + timedelta(i), [(5, True)] * 9) for i in range(19)])                          # many signals on too few days
@@ -127,6 +135,43 @@ def test_ambiguous_signals_are_counted_not_hidden():
     for amb in (True, False):
         sc.add(Opportunity("VAH", 0, -1, 0, 0, "B", 0, 0, {"price": True, "reward": True}, ambiguous=amb))
     assert (sc.ambiguous, len(sc.all)) == (1, 1)
+
+
+def test_a_signal_without_a_known_side_is_not_called_rejected():
+    sc = observer.MidpointScorer(CFG)
+    for reward, known in ((True, True), (False, True), (False, False)):
+        sc.add(Opportunity("VAH", 0, -1, 0, 0, "B", 0, 0, {"price": True, "reward": reward}, of_valid=known))
+    r = observer.compare(sc.all)
+    assert [r[k]["signals"] for k in ("price_all", "reward_retained", "reward_rejected")] == [3, 1, 1]
+
+
+def test_another_contract_is_refused(two, tmp_path):
+    """MNQ has the ticks and nearly the prices of NQ, so no check of the data could tell them apart."""
+    a = two[0]
+    ob, e = live.Observer(a.symbol, a.day, CFG, live.LevelStore(tmp_path)), events(a)[0]
+    for bad in ({**e, "c": "M" + a.symbol}, {k: v for k, v in e.items() if k != "c"}):
+        with pytest.raises(DataError, match=f"this is the day of {a.symbol}"):
+            ob.on_event(bad)
+    assert ob.trades == ob.quotes == []
+
+
+def test_a_late_feed_or_a_wrong_clock_is_not_a_live_day(two, tmp_path):
+    """A feed that runs 15 minutes late is perfect in every other way. Its tape is not kept, because it could not tell."""
+    a = two[0]
+    ev = events(a, 0)
+
+    def day(name, delay):                                       # seconds, by the place in the session from 0 to 1. A quote may have no exchange time
+        ob = live.Observer(a.symbol, a.day, CFG, live.LevelStore(tmp_path / name))
+        for i, e in enumerate(ev):
+            ob.on_event({**e, "ts": e["rx"] - int(delay(i / len(ev)) * 10**9)} if e["k"] == "t" else e)
+        return ob.finish(str(tmp_path / f"{name}.npz")), (tmp_path / f"{name}.npz").exists()
+    r, kept = day("late", lambda x: 900)
+    assert not r["data"]["ok_profile"] and "100% of the trades came more than 5 seconds away" in r["excluded"] and r["profile"] == "" and not kept
+    assert r["feed_latency_ms"]["median"] == 900_000
+    r, kept = day("set_back", lambda x: -90 if x > .97 else .1)                                  # the clock, shortly before the end
+    assert "3% of the trades" in r["excluded"] and r["profile"] == "" and not kept
+    r, kept = day("one_stall", lambda x: 25 if .5 < x < .505 else 3)
+    assert r["profile"] == "stored" and kept and r["feed_latency_ms"] == {"median": 3000, "p99": 3000}
 
 
 def test_incomplete_session_is_not_stored(two, tmp_path):
@@ -240,6 +285,26 @@ def test_cli_status_and_observe(two, tmp_path, monkeypatch, capsys):
     assert go("c") == 0 and saved("c")["profile"] == "" and "without a trade" in saved("c")["excluded"]
 
 
+def test_a_day_without_data_leaves_nothing_behind(two, tmp_path, monkeypatch, capsys):
+    """After a mistyped key the same command has to work, and `--tape` never writes over a file."""
+    a = two[0]
+    go = lambda ev: (monkeypatch.setattr("sys.stdin", map(json.dumps, ev)),
+                     cli.main(["observe", a.symbol, str(a.day), str(tmp_path / "s"), "--out", str(tmp_path / "r.json"), "--tape", str(tmp_path / "t.npz")]))[1]
+    early = cal.ns(a.day, "09:00")
+    for ev in ([], [dict(c=a.symbol, k="q", ts=early, rx=early, bid=1, ask=2)]):
+        with pytest.raises(DataError, match="nothing was written"):
+            go(ev)
+        assert ("collecting only" in capsys.readouterr().err) == bool(ev)                # it does not talk while the feed asks for the key
+    assert not [f for f in tmp_path.rglob("*") if f.is_file()]
+    assert go(events(a)) == 0 and (tmp_path / "t.npz").exists() and (tmp_path / "r.json").exists()
+
+
+def test_a_refusal_is_one_plain_line(tmp_path):
+    p = subprocess.run([sys.executable, "-m", "amtflow", "observe", "NQH7", "2026-08-24", str(tmp_path)], input="", capture_output=True, text=True,
+                       cwd=Path(__file__).parents[2])
+    assert p.returncode == 1 and p.stderr.startswith("amtflow: ") and p.stderr.count("\n") == 1 and p.stdout == ""
+
+
 def test_a_kept_day_can_be_run_again(two, tmp_path, monkeypatch, capsys):
     """The forward test takes months. After a program update all its days have to go through the new version."""
     a, b = two
@@ -275,7 +340,9 @@ def test_cli_small_things(two, tmp_path, capsys):
 def test_looking_back_with_the_observer_obeys_the_locks(tmp_path, monkeypatch, looks):
     """The observer prints what price did after each signal, so a recorded day is a look at results. Today's session is not."""
     from datetime import datetime, timezone
-    go = lambda day, *more: (monkeypatch.setattr("sys.stdin", io.StringIO("")), cli.main(["observe", "NQH7", day, str(tmp_path / "s"), *more]))[1]
+    line = lambda t: json.dumps(dict(c="NQH7", k="q", ts=t, rx=t, bid=1, ask=2))
+    go = lambda day, *more: (monkeypatch.setattr("sys.stdin", io.StringIO(line(cal.ns(date.fromisoformat(day), "10:00")))),
+                             cli.main(["observe", "NQH7", day, str(tmp_path / "s"), *more]))[1]
     with pytest.raises(LockedDataError):
         go("2026-08-24")
     with pytest.raises(DataError, match="sealed"):

@@ -163,3 +163,26 @@ def test_aggregation_joins_one_sweep():
     ts, px, sz, sd = of.aggregate_aggressor(np.array([1, 1, 1, 2]), np.array([10, 11, 12, 12]),
                                             np.array([20, 15, 5, 1]), np.array([1, 1, 1, 1]))
     assert sz.tolist() == [40, 1] and px.tolist() == [12, 12]
+
+
+def test_sides_without_meaning_are_refused():
+    """A flag that means the resting side would turn every order-flow signal around in silence. The price moves give it away without any clock."""
+    good = dataclasses.replace(synthetic.session(date(2023, 1, 9)), synthetic=False)
+    v = validate(good)
+    assert v["ok_signals"] and .15 < v["sides_against_moves"] < .25 and v["sides_against_quotes"] == 0
+    turned = validate(dataclasses.replace(good, t_side=-good.t_side))
+    assert turned["sides_against_moves"] == pytest.approx(1 - v["sides_against_moves"]) and turned["ok_profile"]       # the volume profile needs no sides
+    assert not turned["ok_signals"] and turned["errors"] == ["80% of the price moves go against the side of their trade (sides reversed or without meaning)"]
+    rng = np.random.default_rng(0)
+    for wrong, ok in ((.2, True), (.5, False)):
+        assert validate(dataclasses.replace(good, t_side=np.where(rng.random(len(good.t_ts)) < wrong, -1, 1) * good.t_side))["ok_signals"] == ok
+    nobody = validate(dataclasses.replace(good, t_side=good.t_side * 0))
+    assert nobody["errors"] == ["no aggressor side"] and nobody["sides_against_moves"] is nobody["sides_against_quotes"] is None
+
+
+def test_quotes_a_little_out_of_step_are_only_a_warning():
+    """Quotes and trades come as two streams. A few milliseconds between them would have refused good live days, and no signal reads a quote."""
+    good = dataclasses.replace(synthetic.session(date(2023, 1, 9)), synthetic=False)
+    for ms in (-100, 20):
+        v = validate(dataclasses.replace(good, q_ts=good.q_ts + ms * 1_000_000))
+        assert v["sides_against_quotes"] > .05 and v["ok_signals"] and any("out of step" in w for w in v["warnings"]), ms
