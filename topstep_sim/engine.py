@@ -380,6 +380,13 @@ def run_paths(source, config: Config, n_paths: int, seed: int | None = 7,
     return records
 
 
+def mc_error(p: float | None, n: int) -> float | None:
+    """95% simulation error of a share p measured on n paths (+/-). It shows only the luck of the draw in the
+    simulation, not how little a short trade log says about the strategy. Never zero: after n paths that all went the
+    same way, up to 3 in n could still go the other way (the rule of three)."""
+    return None if p is None or not n else max(1.96 * math.sqrt(max(0.0, p * (1 - p)) / n), min(1.0, 3 / n))
+
+
 def _median(values):
     return float(np.median(values)) if len(values) else None
 
@@ -396,6 +403,7 @@ def summarize(records: list[dict], config: Config) -> dict:
         "n_paths": n,
         "p_pass": p_pass,
         "p_first_attempt_pass": sum(c["first_attempt_passed"] for c in careers) / n,
+        "p_first_attempt_pass_err": mc_error(sum(c["first_attempt_passed"] for c in careers) / n, n),
         "p_first_attempt_bust": sum(c["first_attempt_busted"] for c in careers) / n,
         "p_gave_up": sum(c["gave_up"] for c in careers) / n,
         "mean_attempts": float(np.mean([c["attempts"] for c in careers])),
@@ -416,6 +424,9 @@ def summarize(records: list[dict], config: Config) -> dict:
             "p_first_payout": (sum(1 for p in payouts if p) / nf) if nf else None,
             "p_breach_before_first_payout": (sum(x["breached_before_first"] for x in funded) / nf) if nf else None,
             "p_breach_before_second_payout": (sum(x["breached_before_second"] for x in funded) / nf) if nf else None,
+            # neither breached nor paid twice when the horizon ended: nobody knows how these would have finished
+            "p_open_before_second_payout": (sum(x["outcome"] == "timeout" and len(x["payouts"]) < 2
+                                                and not x["breached_before_second"] for x in funded) / nf) if nf else None,
             "mean_payouts": float(np.mean([len(p) for p in payouts])) if nf else None,
             "expected_net_payout_per_funded": float(np.mean(net_per_funded)) if nf else None,
             "expected_net_payout": sum(net_per_funded) / n,
@@ -425,13 +436,17 @@ def summarize(records: list[dict], config: Config) -> dict:
         s["net_ev"] = s["expected_net_payout"] - s["expected_all_fees"]
         if config.xfa.payout_goal < 2:
             # the XFA stops at the first payout, so a breach between payouts 1 and 2 can never
-            # be seen: the funded-breach number and the gate cannot be measured on this horizon
-            s["p_breach_before_second_payout"] = None
-            s["gate_pass"] = None
+            # be seen: the funded-breach number cannot be measured on this horizon. A pass rate that is
+            # already too low fails the gate all the same
+            s["p_breach_before_second_payout"] = s["p_open_before_second_payout"] = None
+            s["gate_pass"] = False if s["p_first_attempt_pass"] <= GATE_MIN_PASS else None
         else:
-            breach = s["p_breach_before_second_payout"]
-            s["gate_pass"] = bool(s["p_first_attempt_pass"] > GATE_MIN_PASS and breach is not None
-                                  and breach < GATE_MAX_FUNDED_BREACH)
+            breach, still_open = s["p_breach_before_second_payout"], s["p_open_before_second_payout"]
+            if s["p_first_attempt_pass"] <= GATE_MIN_PASS or breach is None or breach >= GATE_MAX_FUNDED_BREACH:
+                s["gate_pass"] = False
+            else:        # an open account counts neither way: PASS only if the limit holds even if all of them breach
+                s["gate_pass"] = True if breach + still_open < GATE_MAX_FUNDED_BREACH else None
+        s["p_breach_before_second_payout_err"] = mc_error(s["p_breach_before_second_payout"], nf)
     s["assumptions"] = list(ASSUMPTIONS)
     return s
 

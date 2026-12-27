@@ -54,6 +54,14 @@ def _boot_means(d, idx):
     return out
 
 
+def _boot_p(hit, observed, null):
+    """(hits + 1) / (B + 1): the observed sample counts as one draw, so p is never 0. A statistic that is not a
+    number gives p = 1 and a resample that is not a number counts as a hit: missing data never looks significant."""
+    if not np.isfinite(observed):
+        return 1.0
+    return float((1 + np.sum(hit | ~np.isfinite(null))) / (1 + len(null)))
+
+
 # ---------------------------------------------------------------- White / Hansen / Romano-Wolf
 def white_reality_check(perf, benchmark=None, B=2000, mean_block=10, seed=0):
     """White's Reality Check. perf: (T, K) per-period returns of K strategies (all tried!);
@@ -71,7 +79,7 @@ def white_reality_check(perf, benchmark=None, B=2000, mean_block=10, seed=0):
     bm = _boot_means(d, idx)
     V = sqrt(T) * m.max()
     Vb = sqrt(T) * (bm - m).max(axis=1)
-    return dict(stat=float(V), p=float((Vb >= V).mean()), best=int(m.argmax()))
+    return dict(stat=float(V), p=_boot_p(Vb >= V, V, Vb), best=int(m.argmax()))
 
 
 def hansen_spa(perf, benchmark=None, B=2000, mean_block=10, seed=0):
@@ -81,7 +89,7 @@ def hansen_spa(perf, benchmark=None, B=2000, mean_block=10, seed=0):
       lower      g(m) = max(m, 0)
       consistent g(m) = m * 1{ sqrt(T) m / w >= -sqrt(2 ln ln T) }
       upper      g(m) = m   (= studentized Reality Check, most conservative)
-    Bootstrap T*_b = max(max_k sqrt(T)(mean*_k - g(m_k)) / w_k, 0); p = share of T*_b > T_SPA.
+    Bootstrap T*_b = max(max_k sqrt(T)(mean*_k - g(m_k)) / w_k, 0); p = (1 + #{T*_b > T_SPA}) / (1 + B).
     p_lower <= p_consistent <= p_upper. Report p_consistent; Hansen recommends it."""
     d = _as_2d(perf)
     if benchmark is not None:
@@ -100,7 +108,7 @@ def hansen_spa(perf, benchmark=None, B=2000, mean_block=10, seed=0):
     out = dict(stat=float(stat), best=int(t.argmax()))
     for k, gk in g.items():
         Tb = np.maximum((sqrt(T) * (bm - gk) / w).max(axis=1), 0)
-        out["p_" + k] = float((Tb > stat).mean()) if stat > 0 else 1.0
+        out["p_" + k] = _boot_p(Tb > stat, stat, Tb) if stat > 0 else 1.0
     return out
 
 
@@ -125,7 +133,7 @@ def romano_wolf(perf, benchmark=None, B=2000, mean_block=10, seed=0, alpha=0.05)
     for j, k in enumerate(order):
         rest = order[j:]
         maxb = tb[:, rest].max(axis=1)
-        p = float((maxb >= t[k]).mean())
+        p = _boot_p(maxb >= t[k], t[k], maxb)
         running = max(running, p)
         p_adj[k] = running
     return dict(t=t, p_adj=p_adj, rejected=p_adj < alpha)
@@ -258,11 +266,11 @@ def walk_forward_windows(n, train, test, step=None, anchored=False, gap=0):
 def stationary_bootstrap_p(stat_fn, arrays, B=2000, mean_block=20, seed=0):
     """One-sided p for H0: true statistic <= 0, by the centred stationary bootstrap.
     arrays: list of equal-length arrays resampled jointly (same time indices).
-    p = share of resamples with stat* - stat_hat >= stat_hat. Returns (stat_hat, p, (2.5%, 97.5%) of stat*)."""
+    p = (1 + #{resamples with stat* - stat_hat >= stat_hat}) / (1 + B). Returns (stat_hat, p, (2.5%, 97.5%) of stat*)."""
     arrays = [np.asarray(a) for a in arrays]
     n = len(arrays[0])
     rng = np.random.default_rng(seed)
     idx = stationary_bootstrap_indices(n, mean_block, B, rng)
     s = stat_fn(*arrays)
     sb = np.array([stat_fn(*[a[i] for a in arrays]) for i in idx])
-    return float(s), float(((sb - s) >= s).mean()), (float(np.percentile(sb, 2.5)), float(np.percentile(sb, 97.5)))
+    return float(s), _boot_p((sb - s) >= s, s, sb), (float(np.percentile(sb, 2.5)), float(np.percentile(sb, 97.5)))
