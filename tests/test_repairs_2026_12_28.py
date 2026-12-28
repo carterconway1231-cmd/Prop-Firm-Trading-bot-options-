@@ -5,6 +5,8 @@ import pandas as pd
 import pytest
 
 from topstep_sim.__main__ import main
+from topstep_sim.inputs import TradeLogInput
+from topstep_sim.rules import ASSUMPTIONS
 
 
 def write_log(path, pnls, start="2015-01-05"):
@@ -74,3 +76,24 @@ def test_a_short_losing_log_still_fails(tmp_path, capsys):
     assert run_json(tmp_path, "tradelog", f, "--paths", "50")["gate_pass"] is False
     out = capsys.readouterr().out
     assert "Carter's gate: FAIL" in out and "5 traded days" in out
+
+
+# --- a trade log is grouped by Topstep's trading day (starts 5 PM CT) -------------------------
+
+@pytest.mark.parametrize("evening, morning", [
+    ("2015-01-05 19:15", "2015-01-06 10:05"),                 # Monday evening is Tuesday's session
+    ("2015-01-05 17:00", "2015-01-06 10:05"),
+    ("2015-01-04 18:00", "2015-01-05 09:00"),                 # Sunday evening is Monday's
+    ("2015-01-09 18:00", "2015-01-12 09:00"),                 # Friday after 5 PM is Monday's
+    ("2015-01-05 20:00:00-05:00", "2015-01-06 10:05:00-05:00"),
+])
+def test_an_evening_trade_belongs_to_the_next_trading_day(evening, morning):
+    log = TradeLogInput.from_frame(pd.DataFrame({"date": [evening, morning], "pnl": [-650.0, -600.0]}))
+    assert [[p for p, _ in d] for d in log.days] == [[-650.0, -600.0]]
+
+
+def test_afternoon_and_date_only_rows_keep_their_day():
+    for stamps in (["2015-01-05 16:59", "2015-01-06 09:00"], ["2015-01-05", "2015-01-06"]):
+        log = TradeLogInput.from_frame(pd.DataFrame({"date": stamps, "pnl": [1.0, 2.0]}))
+        assert [[p for p, _ in d] for d in log.days] == [[1.0], [2.0]]
+    assert any("Chicago" in a for a in ASSUMPTIONS)

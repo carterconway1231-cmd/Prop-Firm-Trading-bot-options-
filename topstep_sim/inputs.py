@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 import pandas as pd
 
-from .rules import COMMISSION_ES, MICROS_PER_MINI
+from .rules import COMMISSION_ES, MICROS_PER_MINI, TRADING_DAY_START_HOUR
 
 EXCHANGE_TZ = "America/Chicago"
 
@@ -200,7 +200,9 @@ class TradeLogInput:
         mae = mae.where(mae.notna(), fill)
         mae = np.minimum(np.minimum(mae, pnl), 0.0)
 
-        frame = pd.DataFrame({"when": when, "date": when.dt.normalize(), "pnl": pnl, "mae": mae})
+        date = when.dt.normalize()      # the trading day: an evening trade belongs to the next weekday
+        date = date.mask(when.dt.hour >= TRADING_DAY_START_HOUR, date + pd.offsets.BDay(1))
+        frame = pd.DataFrame({"when": when, "date": date, "pnl": pnl, "mae": mae})
         frame = frame.sort_values("when", kind="stable")
         by_date = {d: tuple(zip(g["pnl"].tolist(), g["mae"].tolist()))
                    for d, g in frame.groupby("date", sort=True)}
