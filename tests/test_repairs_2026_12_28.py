@@ -176,3 +176,30 @@ def test_page_grid_keeps_micro_sizing(tmp_path):
           "--micro", "--contracts", "12", "--paths", "10", "--grid-paths", "5", "--no-optimizer",
           "--win-rates", "0.5", "--r-multiples", "2"])
     assert "P(pass the Combine) by win rate" in page.read_text()
+
+
+# The log is a committed file that people edit and merge: a damaged row must still count and never crash.
+LOG_HEAD = "logged_at,split,protocol,market,params,years\n"
+ROW = '2026-12-01T00:00:00+00:00,holdout,abc,MES,"{""a"": 1, ""b"": 2}",2024\n'
+
+
+@pytest.mark.parametrize("damaged", [
+    ROW.replace(",2024\n", ",\n"),                      # empty years
+    ROW.replace(",2024\n", ",2024.0\n"),                # saved by a spreadsheet
+    ROW.split('""b')[0] + "\n",                         # cut inside params
+    ROW.split(',"{')[0] + "\n",                         # cut before params
+    ROW.replace('"{""a"": 1, ""b"": 2}"', '{"a": 1, "b": 2}'),   # unquoted params
+    ROW.replace(",2024\n", ",20242026-12-02T00:00:00+00:00,validation,abc,MES,x,2023\n"),   # two rows run together
+])
+def test_a_damaged_row_counts_and_does_not_hide_the_rows_after_it(harness, capsys, damaged):
+    (harness / "looks" / "access_log.csv").write_text(LOG_HEAD + damaged + ROW)
+    lifecycle("holdout")
+    assert "holdout on MES has been run 2 time(s) before" in capsys.readouterr().err
+
+
+def test_a_log_without_a_final_newline_keeps_both_rows(harness, capsys):
+    (harness / "looks" / "access_log.csv").write_text(LOG_HEAD + ROW.rstrip("\n"))
+    lifecycle("holdout")
+    lifecycle("holdout")
+    assert "holdout on MES has been run 2 time(s) before" in capsys.readouterr().err
+    assert len((harness / "looks" / "access_log.csv").read_text().splitlines()) == 4

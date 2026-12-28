@@ -265,18 +265,23 @@ def _access_log(split: str, proto: dict, params: dict, market: str, years: list[
     for log in (RESULTS / "access_log.csv", path):    # results/ held the log until 2026-12-24
         if not log.exists():
             continue
-        with log.open(newline="", encoding="utf-8") as f:
-            for row in list(csv.reader(f))[1:]:
-                if len(row) < 5 or row[3] != market:
-                    continue
-                if len(row) > 5:
-                    seen = {int(y) for y in row[5].split()}
-                else:
-                    seen = set(years) if row[1] == split else {default.get(row[1])}
-                prior += bool(seen & set(years))
+        # one line at a time: the log is edited and merged by hand, and a cut quote must not swallow the next row
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            row = next(csv.reader([line]), [])
+            read = row[5].split() if len(row) == 6 else []
+            if read and all(len(y) == 4 and y.isdecimal() for y in read):
+                prior += row[3] == market and bool({int(y) for y in read} & set(years))
+                continue
+            # years missing or unreadable (an old or damaged row): the same split name counts, or its default year
+            cells = [c.strip(' "') for c in line.split(",")]
+            if market in cells:
+                prior += split in cells or default.get(cells[1]) in years
     LOOKS.mkdir(exist_ok=True)
     new = not path.exists()
+    cut = not new and not path.read_bytes().endswith(b"\n")
     with path.open("a", newline="") as f:
+        if cut:
+            f.write("\n")    # or the new row is glued to the last one
         w = csv.writer(f)
         if new:
             w.writerow(["logged_at", "split", "protocol", "market", "params", "years"])
