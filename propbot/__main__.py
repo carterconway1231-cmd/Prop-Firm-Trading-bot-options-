@@ -70,8 +70,8 @@ def cmd_grid(args):
 
 def _warn_looks(split, mkt, prior):
     if prior:
-        print(f"WARNING: {split} on {mkt} has been run {prior} time(s) before. Repeated looks turn it "
-              f"into a development set.", file=sys.stderr)
+        print(f"WARNING: {split} on {mkt} has been run {prior} time(s) before (every earlier look at the "
+              f"same calendar year counts). Repeated looks turn it into a development set.", file=sys.stderr)
 
 
 def cmd_locked(args, split):

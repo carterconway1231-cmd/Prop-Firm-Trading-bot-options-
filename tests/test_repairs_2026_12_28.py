@@ -4,6 +4,11 @@ import json
 import pandas as pd
 import pytest
 
+from propbot import __main__ as cli
+from propbot import data as D
+from propbot import research as R
+from test_audit_2026_12_24 import PARAMS, harness  # noqa: F401  (fixture)
+
 from topstep_sim.__main__ import main
 from topstep_sim.inputs import TradeLogInput
 from topstep_sim.rules import ASSUMPTIONS
@@ -121,3 +126,43 @@ def test_the_input_line_says_how_the_log_was_treated(tmp_path, capsys):
 def test_a_log_with_every_mae_says_none_was_filled():
     log = TradeLogInput.from_frame(pd.DataFrame({"date": ["2015-01-05"], "pnl": [1.0], "mae": [-1.0]}))
     assert "0 of 1 trades without MAE" in log.describe()
+
+
+# --- looks at reserved years are counted by the years read ------------------------------------
+
+def lifecycle(split, *extra):
+    return cli.main(["lifecycle", "--market", "MES", "--splits", split, "--paths", "5",
+                     "--params", json.dumps(PARAMS), *extra])
+
+
+def grid_ran_to(harness, end, exam=False):
+    (harness / "results" / "candidates.json").write_text(json.dumps(
+        {"protocol": R.load_protocol()["_hash"], "end": end, "exam": exam, "candidates": {"MES": [PARAMS]}}))
+
+
+def test_a_year_read_under_another_split_name_still_counts(harness, capsys):
+    grid_ran_to(harness, "2023-12-31")
+    lifecycle("holdout", "--end", "2023-12-31")               # reads 2023
+    assert "before" not in capsys.readouterr().err
+    grid_ran_to(harness, "2024-12-31")
+    lifecycle("validation")                                   # reads 2023 again
+    assert "validation on MES has been run 1 time(s) before" in capsys.readouterr().err
+    lifecycle("holdout")                                      # 2024 was never read
+    assert "before" not in capsys.readouterr().err
+
+
+def test_an_old_row_counts_for_its_year_of_the_default_window(harness, capsys):
+    (harness / "looks" / "access_log.csv").write_text(
+        'logged_at,split,protocol,market,params\n2026-12-01T00:00:00+00:00,validation,abc,MES,"{}"\n')
+    grid_ran_to(harness, "2023-12-31")
+    lifecycle("holdout", "--end", "2023-12-31")               # 2023, the old default validation year
+    assert "1 time(s) before" in capsys.readouterr().err
+
+
+def test_an_old_holdout_row_counts_when_2024_comes_back_as_validation(harness, capsys):
+    (harness / "looks" / "access_log.csv").write_text(
+        'logged_at,split,protocol,market,params\n2026-12-01T00:00:00+00:00,holdout,abc,MES,"{}"\n')
+    grid_ran_to(harness, "all", exam=True)
+    D.synthetic_bars("MES", start_year=2021, years=5, seed=3).to_csv(harness / "data" / "MES.csv")
+    lifecycle("validation", "--exam")                         # five years of data: validation is 2024
+    assert "1 time(s) before" in capsys.readouterr().err
