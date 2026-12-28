@@ -68,6 +68,12 @@ def cmd_grid(args):
         print("Nothing passed on any market. Per Step 9, accept it and move to a different hypothesis.")
 
 
+def _warn_looks(split, mkt, prior):
+    if prior:
+        print(f"WARNING: {split} on {mkt} has been run {prior} time(s) before. Repeated looks turn it "
+              f"into a development set.", file=sys.stderr)
+
+
 def cmd_locked(args, split):
     proto = _proto(args)
     params = json.loads(args.params) if args.params else None
@@ -77,9 +83,7 @@ def cmd_locked(args, split):
         raise SystemExit("No market has a dev-gate candidate. Per Step 9: don't touch validation.")
     for mkt in markets:
         ok, why, rows, prior = R.locked_run(proto, split, mkt, params)
-        if prior:
-            print(f"WARNING: {split} on {mkt} has been run {prior} time(s) before. Repeated looks turn it "
-                  f"into a development set.", file=sys.stderr)
+        _warn_looks(split, mkt, prior)
         print(f"{split}  market={mkt}  params={rows[0]['params']}")
         _print_rows(rows)
         print(f"{mkt}: PASS\n" if ok else f"{mkt}: FAIL: " + "; ".join(why) + "\n")
@@ -98,6 +102,10 @@ def cmd_lifecycle(args):
     if not markets:
         raise SystemExit("No market has a dev-gate candidate; pass --params and --market to simulate anyway.")
     lc = proto["lifecycle"]
+    splits = list(dict.fromkeys(s.strip() for s in args.splits.split(",") if s.strip()))   # a split named twice counts once
+    unknown = [s for s in splits if s not in ("dev", "validation", "holdout")]
+    if unknown or not splits:
+        raise SystemExit(f"unknown split {', '.join(unknown) or args.splits!r}; use dev, validation or holdout")
     for mkt in markets:   # gate rule 5 is judged on the market the strategy trades
         if args.params:
             params = json.loads(args.params)
@@ -105,15 +113,18 @@ def cmd_lifecycle(args):
             params = cands[mkt][0]
         else:
             raise SystemExit(f"No dev-gate candidate on {mkt}; pass --params to simulate anyway.")
+        for split in splits:                 # every check comes before any reserved year is read
+            if split != "dev":
+                _warn_looks(split, mkt, R.open_locked(proto, split, mkt, params)[1])
         merged: dict = {}
-        for split in args.splits.split(","):
+        for split in splits:
             res = R.run_one(proto, params, mkt, tf, split, daily_limits=False)
             for d, day in zip(sorted(set(res.daily.index)), L.day_lists(res.trades, res.daily.index)):
                 merged.setdefault(d, []).extend(day)
         days = [merged[d] for d in sorted(merged)]
         out = L.simulate(days, proto["firm"], args.paths or lc["paths"], lc["block_days"], lc["seed"])
         print(f"lifecycle  market={mkt}  params={json.dumps(params, sort_keys=True)}  tf={tf}m  "
-              f"splits={args.splits}  days={len(days)}")
+              f"splits={','.join(splits)}  days={len(days)}")
         for k, v in out.items():
             print(f"  {k:28s} {v:,.3f}" if isinstance(v, float) else f"  {k:28s} {v}")
         verdict, why = R.lifecycle_verdict(out, proto["firm"])

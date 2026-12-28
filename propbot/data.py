@@ -18,6 +18,11 @@ from .instruments import get as get_instrument
 RESEARCH_END = pd.Timestamp("2024-12-31")
 LOCK_START = pd.Timestamp("2025-01-01")
 
+# a whole date at the start of the text: year first, or year last behind a day and a month. A year found anywhere else
+# may be a clock time: in "26-11-12 2030" the 2030 is half past eight
+FULL_DATE = (r"(?:(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}|(?:19|20)\d{6}"
+             r"|\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3,9})[-/. ](?:19|20)\d{2}|[A-Za-z]{3,9}\.? \d{1,2},? (?:19|20)\d{2})(?=[\sT]|$)")
+
 
 class LockedDataError(ValueError):
     """A research run asked for bars in the locked exam years without --exam."""
@@ -35,6 +40,8 @@ def apply_lock(df: pd.DataFrame, end: str | pd.Timestamp | None = None,
         if allow_locked:
             return df
         end = RESEARCH_END
+    if isinstance(end, str) and not pd.Series([end.strip()]).str.match(FULL_DATE).all():
+        raise ValueError(f"{end!r} has no four-digit year; write it as YYYY-MM-DD")
     end = pd.Timestamp(end)
     if end.tzinfo is not None:   # compare calendar dates; a zone on --end must not crash the check
         end = end.tz_localize(None)
@@ -45,8 +52,25 @@ def apply_lock(df: pd.DataFrame, end: str | pd.Timestamp | None = None,
     return df[df.index.date <= end.date()]
 
 
+def full_dates(col: pd.Series, source: str) -> pd.Series:
+    """The column as text, but only when every row shows a date with a four-digit year.
+
+    pandas reads '26-11-12' as 2012-11-26 and the number 20261112 as a moment in 1970, so bars or trades from the
+    locked years looked old and passed the lock. A row without a date is refused too: it used to drop out unseen."""
+    text = col.astype("string").str.strip()
+    empty = text.isna() | text.str.lower().isin(["", "nan", "nat", "none"])
+    if empty.any():
+        raise ValueError(f"{source}: {int(empty.sum())} row(s) have no date")
+    short = ~text.str.match(FULL_DATE)
+    if short.any():
+        raise ValueError(f"{source}: {int(short.sum())} date(s) without a four-digit year, first {text[short].iloc[0]!r}; "
+                         "write dates as YYYY-MM-DD")
+    return text
+
+
 def load_bars(path: str | Path) -> pd.DataFrame:
-    df = pd.read_csv(path, parse_dates=["timestamp"])
+    df = pd.read_csv(path, dtype={"timestamp": str})
+    df["timestamp"] = pd.to_datetime(full_dates(df["timestamp"], str(path)))
     df = df.sort_values("timestamp").drop_duplicates("timestamp").set_index("timestamp")
     df = df[["open", "high", "low", "close", "volume"]].astype(float)
     bad = (df["high"] < df[["open", "close"]].max(axis=1)) | (df["low"] > df[["open", "close"]].min(axis=1))
