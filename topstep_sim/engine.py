@@ -455,6 +455,8 @@ def summarize(records: list[dict], config: Config, source=None) -> dict:
                 if s["gate_pass"]:
                     s["gate_pass"] = None
     s["assumptions"] = list(ASSUMPTIONS)
+    if source is not None and hasattr(source, "describe"):
+        s["input"] = source.describe()
     return s
 
 

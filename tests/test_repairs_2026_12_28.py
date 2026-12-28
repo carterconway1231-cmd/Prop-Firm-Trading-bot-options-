@@ -97,3 +97,27 @@ def test_afternoon_and_date_only_rows_keep_their_day():
         log = TradeLogInput.from_frame(pd.DataFrame({"date": stamps, "pnl": [1.0, 2.0]}))
         assert [[p for p, _ in d] for d in log.days] == [[1.0], [2.0]]
     assert any("Chicago" in a for a in ASSUMPTIONS)
+
+
+# --- the report says how the log was treated --------------------------------------------------
+
+def test_the_input_line_says_how_the_log_was_treated(tmp_path, capsys):
+    f = write_log(tmp_path / "log.csv", [400.0, -200.0, 300.0])
+
+    def line(*flags):
+        s = run_json(tmp_path, "tradelog", f, "--paths", "10", *flags)
+        printed = capsys.readouterr().out.splitlines()[1]
+        assert printed == f"Input: {s['input']}"                    # the saved JSON says it too
+        return printed
+
+    plain = line()
+    assert "3 of 3 trades without MAE, filled by the conservative rule" in plain
+    assert "P&L as net" in plain and "risk scale 1" in plain
+    assert "filled by the close rule" in line("--mae-unknown", "close")
+    assert "P&L as gross, $3.78/contract RT commission subtracted" in line("--gross")
+    assert "risk scale 350" in line("--risk-scale", "350")
+
+
+def test_a_log_with_every_mae_says_none_was_filled():
+    log = TradeLogInput.from_frame(pd.DataFrame({"date": ["2015-01-05"], "pnl": [1.0], "mae": [-1.0]}))
+    assert "0 of 1 trades without MAE" in log.describe()
