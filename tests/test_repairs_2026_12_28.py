@@ -166,3 +166,13 @@ def test_an_old_holdout_row_counts_when_2024_comes_back_as_validation(harness, c
     D.synthetic_bars("MES", start_year=2021, years=5, seed=3).to_csv(harness / "data" / "MES.csv")
     lifecycle("validation", "--exam")                         # five years of data: validation is 2024
     assert "1 time(s) before" in capsys.readouterr().err
+
+
+# --- page with more than 5 micros -------------------------------------------------------------
+
+def test_page_grid_keeps_micro_sizing(tmp_path):
+    page = tmp_path / "p.html"
+    main(["page", str(page), "--win-rate", "0.5", "--avg-win", "100", "--avg-loss", "80", "--trades-per-day", "1",
+          "--micro", "--contracts", "12", "--paths", "10", "--grid-paths", "5", "--no-optimizer",
+          "--win-rates", "0.5", "--r-multiples", "2"])
+    assert "P(pass the Combine) by win rate" in page.read_text()

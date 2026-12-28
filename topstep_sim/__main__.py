@@ -211,7 +211,7 @@ def cmd_page(a):
         wr, rm = floats(a.win_rates), floats(a.r_multiples)
         grid = winrate_r_grid(wr, rm, source.avg_loss, source.trades_per_day, config, a.grid_paths, a.seed,
                               contracts=source.contracts, commission=source.commission,
-                              winner_mae_frac=source.winner_mae_frac, fixed_trades=source.fixed_trades)
+                              winner_mae_frac=source.winner_mae_frac, fixed_trades=source.fixed_trades, micro=source.micro)
     report.build_page(a.out, s, records, source.describe(), config, opt_rows, grid, wr, rm)
     print(report.format_summary(s, source.describe(), config))
     print(f"\nwrote {a.out} in {time.perf_counter() - t0:.1f} s")
