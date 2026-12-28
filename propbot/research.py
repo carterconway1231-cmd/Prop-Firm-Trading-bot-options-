@@ -20,6 +20,7 @@ from .strategies import STRATEGIES, STRATEGY_PARAMS
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results"
+LOOKS = ROOT / "looks"        # tracked by git, unlike results/: the count of looks must survive a fresh copy
 DATA = ROOT / "data"
 
 
@@ -255,19 +256,38 @@ def _overfit_line(mkt: str, rep: dict) -> str:
             f"MinTRL {n(rep.get('min_trl_days'))} days")
 
 
-def _access_log(split: str, proto: dict, params: dict, market: str) -> int:
-    path = RESULTS / "access_log.csv"
+def _access_log(split: str, proto: dict, params: dict, market: str, years: list[int]) -> int:
+    """Write the look down and return how many earlier looks on this market read any of the same years."""
+    path = LOOKS / "access_log.csv"
+    # rows from before the years column: the default window's years, or else the same split name
+    default = {"validation": D.RESEARCH_END.year - 1, "holdout": D.RESEARCH_END.year}
     prior = 0
-    if path.exists():
-        prior = sum(1 for line in path.read_text().splitlines()[1:]
-                    if f",{split}," in line and f",{market}," in line)
+    for log in (RESULTS / "access_log.csv", path):    # results/ held the log until 2026-12-24
+        if not log.exists():
+            continue
+        # one line at a time: the log is edited and merged by hand, and a cut quote must not swallow the next row
+        # without its NULs a log saved as UTF-16 reads the same, because every row is plain ASCII
+        for line in log.read_bytes().replace(b"\0", b"").decode("utf-8", errors="replace").splitlines():
+            row = next(csv.reader([line]), [])
+            read = row[5].split() if len(row) == 6 else []
+            if read and all(len(y) == 4 and y.isdecimal() for y in read):
+                prior += row[3] == market and bool({int(y) for y in read} & set(years))
+                continue
+            # years missing or unreadable (an old or damaged row): the same split name counts, or its default year
+            cells = [c.strip(' "') for c in line.split(",")]
+            if market in cells:
+                prior += split in cells or default.get("".join(cells[1:2])) in years
+    LOOKS.mkdir(exist_ok=True)
     new = not path.exists()
+    cut = not new and not path.read_bytes().endswith(b"\n")
     with path.open("a", newline="") as f:
+        if cut:
+            f.write("\n")    # or the new row is glued to the last one
         w = csv.writer(f)
         if new:
-            w.writerow(["logged_at", "split", "protocol", "market", "params"])
+            w.writerow(["logged_at", "split", "protocol", "market", "params", "years"])
         w.writerow([datetime.now(timezone.utc).isoformat(timespec="seconds"), split, proto["_hash"], market,
-                    json.dumps(params, sort_keys=True)])
+                    json.dumps(params, sort_keys=True), " ".join(map(str, years))])
     return prior
 
 
@@ -278,10 +298,9 @@ def load_candidates() -> dict:
     return cands
 
 
-def locked_run(proto: dict, split: str, market: str, params: dict | None = None
-               ) -> tuple[bool, list[str], list[dict], int]:
-    """Validation or holdout for ONE market, with params that passed the dev gate on that market.
-    No tuning."""
+def open_locked(proto: dict, split: str, market: str, params: dict | None = None) -> tuple[dict, int]:
+    """The only way to a reserved year (validation or holdout): params must have passed the dev gate on that market,
+    on the same protocol and data window, and the look is written down. Returns (params, looks before this one)."""
     cands = load_candidates()
     mine = cands["candidates"].get(market, [])
     if params is None:
@@ -296,7 +315,15 @@ def locked_run(proto: dict, split: str, market: str, params: dict | None = None
     if cands.get("end") != data_window(proto) or bool(cands.get("exam")) != lock_settings(proto)[1]:
         raise SystemExit(f"The grid ran on data window end={cands.get('end')} exam={cands.get('exam')}; this run "
                          f"is end={data_window(proto)}. Use the same --end/--exam or re-run the grid.")
-    prior = _access_log(split, proto, params, market)
+    years = sorted({int(y) for y in bars(proto, market, proto["data"]["timeframes"][0], split).index.year})
+    return params, _access_log(split, proto, params, market, years)
+
+
+def locked_run(proto: dict, split: str, market: str, params: dict | None = None
+               ) -> tuple[bool, list[str], list[dict], int]:
+    """Validation or holdout for ONE market, with params that passed the dev gate on that market.
+    No tuning."""
+    params, prior = open_locked(proto, split, market, params)
     rows = evaluate(proto, params, split, markets=[market])
     ok, why = gate(rows, **_gate_args(proto, "validation"))[market]
     return ok, why, rows, prior
@@ -313,13 +340,19 @@ def placeholder_sections(firm: dict) -> list[str]:
 
 
 def lifecycle_verdict(out: dict, firm: dict) -> tuple[str, str]:
-    """Step 6 / gate rule 5 verdict: PASS, FAIL, or NOT-EVALUATED when any firm rule used is a
-    placeholder (the numbers then say nothing about a real firm, so they never count as a PASS)."""
+    """Step 6 / gate rule 5 verdict: PASS, FAIL, or NOT-EVALUATED. That is the answer when any firm rule used is
+    a placeholder (the numbers then say nothing about a real firm), and when so many accounts ended the horizon
+    unpaid and unbreached that the true breach rate could be on either side of the limit."""
     ph = placeholder_sections(firm)
     if ph:
         return "NOT-EVALUATED", (f"firm rules [{', '.join('firm.' + p for p in ph)}] are placeholders; "
                                  "replace them with the firm's written rules and set placeholder = false")
-    good = out["eval_pass_rate"] > STEP6_PASS_RATE and out["funded_breach_before_goal"] < STEP6_MAX_BREACH
+    breach, still_open = out["funded_breach_before_goal"], out.get("funded_timeout_rate", 0.0)
     target = f"pass > {STEP6_PASS_RATE:.0%}, funded breach < {STEP6_MAX_BREACH:.0%}"
-    return ("PASS", f"meets Step 6 targets ({target})") if good else \
-        ("FAIL", f"does NOT meet Step 6 targets ({target})")
+    if out["eval_pass_rate"] <= STEP6_PASS_RATE or breach >= STEP6_MAX_BREACH:
+        return "FAIL", f"does NOT meet Step 6 targets ({target})"
+    if breach + still_open >= STEP6_MAX_BREACH:       # an account that was never paid has not shown it survives
+        return "NOT-EVALUATED", (f"{still_open:.0%} of funded accounts were still open without reaching the payout goal, "
+                                 f"so the breach rate lies between {breach:.0%} and {breach + still_open:.0%}; use a longer "
+                                 "horizon_days or a strategy that trades more often")
+    return "PASS", f"meets Step 6 targets ({target})"

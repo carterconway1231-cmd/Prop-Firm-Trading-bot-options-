@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 import pandas as pd
 
-from .rules import COMMISSION_ES, MICROS_PER_MINI
+from .rules import COMMISSION_ES, MICROS_PER_MINI, TRADING_DAY_START_HOUR
 
 EXCHANGE_TZ = "America/Chicago"
 
@@ -37,6 +37,29 @@ def check_lock(when: pd.Series, exam: bool = False, source: str = "trade log") -
         raise LockedDataError(
             f"{source}: {int(locked.sum())} trade(s) dated 2025-01-01 or later (latest {last}) are inside "
             "the locked exam years (2025-26); pass --exam (Python: exam=True) only with Carter's OK")
+
+
+# a whole date at the start of the text: year first, or year last behind a day and a month. A year found anywhere else
+# may be a clock time: in "26-11-12 2030" the 2030 is half past eight
+FULL_DATE = (r"(?:(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}|(?:19|20)\d{6}"
+             r"|\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3,9})[-/. ](?:19|20)\d{2}|[A-Za-z]{3,9}\.? \d{1,2},? (?:19|20)\d{2})(?=[\sT]|$)")
+
+
+def full_dates(col: pd.Series, source: str) -> pd.Series:
+    """The column as text, but only when every row shows a date with a four-digit year (same as propbot/data.py).
+
+    pandas reads '26-11-12' as 2012-11-26 and the number 20261112 as a moment in 1970, so bars or trades from the
+    locked years looked old and passed the lock. A row without a date is refused too: it used to drop out unseen."""
+    text = col.astype("string").str.strip()
+    empty = text.isna() | text.str.lower().isin(["", "nan", "nat", "none"])
+    if empty.any():
+        raise ValueError(f"{source}: {int(empty.sum())} row(s) have no date")
+    short = ~text.str.match(FULL_DATE)
+    if short.any():
+        raise ValueError(f"{source}: {int(short.sum())} date(s) without a four-digit year, first {text[short].iloc[0]!r}; "
+                         "write dates as YYYY-MM-DD")
+    return text
+
 
 Trade = tuple[float, float]
 Day = tuple[Trade, ...]
@@ -119,6 +142,8 @@ class TradeLogInput:
     contracts: int = 1             # lot size the log was traded at (for the XFA scaling plan)
     source: str = "trade log"
     micro: bool = False            # contracts are micros (10 = 1 mini for Topstep's limits)
+    log_contracts: int | None = None    # lot size in the file, before with_contracts
+    treatment: str = ""            # how from_frame read the file (MAE, commission, risk scale), for reports
 
     def __post_init__(self):
         if not self.days:
@@ -144,9 +169,9 @@ class TradeLogInput:
         if "pnl" not in df.columns:
             raise ValueError("trade log needs a 'pnl' column")
         if "date" in df.columns:
-            when = _parse_times(df["date"])
+            when = _parse_times(df["date"], source)
         elif "exit_time" in df.columns:          # propbot trades CSV
-            when = _parse_times(df["exit_time"])
+            when = _parse_times(df["exit_time"], source)
         else:
             raise ValueError("trade log needs a 'date' column (or propbot's 'exit_time')")
         check_lock(when, exam=exam, source=source)
@@ -154,6 +179,8 @@ class TradeLogInput:
             raise ValueError("mae_unknown must be 'conservative' or 'close'")
 
         pnl = df["pnl"].astype(float) * risk_scale
+        if pnl.isna().any():
+            raise ValueError(f"{source}: {int(pnl.isna().sum())} row(s) without a pnl; fill them in or take them out")
         if gross:
             pnl = pnl - commission * contracts
         if "mae" in df.columns:
@@ -171,17 +198,23 @@ class TradeLogInput:
             fill = np.minimum(pnl, -mean_loss)
         else:
             fill = np.minimum(pnl, 0.0)
+        treatment = (f"{int(mae.isna().sum())} of {len(mae)} trades without MAE, filled by the {mae_unknown} rule; "
+                     + (f"P&L as gross, ${commission:.2f}/contract RT commission subtracted" if gross else "P&L as net")
+                     + f"; risk scale {risk_scale:g}")
         mae = mae.where(mae.notna(), fill)
         mae = np.minimum(np.minimum(mae, pnl), 0.0)
 
-        frame = pd.DataFrame({"when": when, "date": when.dt.normalize(), "pnl": pnl, "mae": mae})
+        date = when.dt.normalize()      # the trading day: an evening trade belongs to the next weekday
+        date = date.mask(when.dt.hour >= TRADING_DAY_START_HOUR, date + pd.offsets.BDay(1))
+        frame = pd.DataFrame({"when": when, "date": date, "pnl": pnl, "mae": mae})
         frame = frame.sort_values("when", kind="stable")
         by_date = {d: tuple(zip(g["pnl"].tolist(), g["mae"].tolist()))
                    for d, g in frame.groupby("date", sort=True)}
         calendar = pd.bdate_range(min(by_date), max(by_date))     # weekdays; holidays ignored
         all_dates = sorted(set(calendar) | set(by_date))
         days = tuple(by_date.get(d, ()) for d in all_dates)
-        return cls(days=days, block=block, contracts=contracts, source=source, micro=micro)
+        return cls(days=days, block=block, contracts=contracts, source=source, micro=micro,
+                   log_contracts=contracts, treatment=treatment)
 
     def with_contracts(self, contracts: int) -> "TradeLogInput":
         k = contracts / self.contracts
@@ -194,7 +227,10 @@ class TradeLogInput:
         how = "iid days" if self.block == 1 else f"blocks of {self.block} days"
         return (f"trade log {self.source}: {len(self.days)} sessions, {traded} with trades, "
                 f"{n_trades} trades, resampled as {how}, {self.contracts} "
-                f"{'micro' if self.micro else 'mini'}(s)")
+                f"{'micro' if self.micro else 'mini'}(s)"
+                + (f" (P&L resized from {self.log_contracts} in the log)"
+                   if self.log_contracts not in (None, self.contracts) else "")
+                + (f"; {self.treatment}" if self.treatment else ""))
 
     def draw_days(self, rng: np.random.Generator, n: int) -> list[Day]:
         size = len(self.days)
@@ -207,9 +243,10 @@ class TradeLogInput:
         return out[:n]
 
 
-def _parse_times(col: pd.Series) -> pd.Series:
+def _parse_times(col: pd.Series, source: str = "trade log") -> pd.Series:
     """Naive timestamps are taken as they are. Timestamps with UTC offsets (which change across
     DST, e.g. -06:00 / -05:00) are converted to exchange time (Chicago) and made naive."""
+    col = full_dates(col, source)
     try:
         when = pd.to_datetime(col)
     except ValueError:

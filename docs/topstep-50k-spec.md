@@ -88,10 +88,13 @@ Every mode produces a sampler of trading DAYS. A day is a list of trades in time
     (worst open loss of a WINNING trade as a fraction of avg_loss; default 1.0 = conservative: every winner first went to
     the full stop), losers have mae = −avg_loss. Optional `win_sd`/`loss_sd` for normal spread (truncated at > 0).
 (b) Trade-log CSV (`TradeLogInput`): columns `date,pnl` and optional `mae` (also accepts propbot's trades CSV:
-    `exit_time,pnl,mae`). Groups by date; fills every weekday between first and last date with an empty day
+    `exit_time,pnl,mae`). Groups by Topstep's trading day, which starts at 5:00 PM CT: a trade at 6 PM on Monday counts for
+    Tuesday. (The 2025 lock goes by the calendar date.) Fills every weekday between first and last day with an empty day
     (holidays ignored), then draws whole days with replacement (iid by default, `block` > 1 for block bootstrap).
     Unknown mae → `min(pnl, 0)` is NOT used; default unknown-mae rule is `mae = min(pnl, -abs(mean loss))` (conservative)
     with an option `--mae-unknown close` for the optimistic close-only check.
+    `--log-contracts N` says the log was made with N contracts; `--contracts` then resizes its P&L. A log with fewer than
+    100 traded days can fail the gate but never pass it.
     Optional `--risk-scale` to rescale $ (e.g. R-multiple logs × $ risk). A positive `mae` value is rejected (MAE
     must be the worst open P&L as a number ≤ 0). Timestamps with UTC offsets (which change across DST) are converted
     to Chicago time before grouping by date. A block bootstrap never cuts a block at an internal chunk boundary.

@@ -1,4 +1,9 @@
-data/*.csv
+data/
 __pycache__/
 .pytest_cache/
 results/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
