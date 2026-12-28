@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 import pandas as pd
 
-from .rules import COMMISSION_ES, MICROS_PER_MINI
+from .rules import COMMISSION_ES, MICROS_PER_MINI, TRADING_DAY_START_HOUR
 
 EXCHANGE_TZ = "America/Chicago"
 
@@ -142,6 +142,8 @@ class TradeLogInput:
     contracts: int = 1             # lot size the log was traded at (for the XFA scaling plan)
     source: str = "trade log"
     micro: bool = False            # contracts are micros (10 = 1 mini for Topstep's limits)
+    log_contracts: int | None = None    # lot size in the file, before with_contracts
+    treatment: str = ""            # how from_frame read the file (MAE, commission, risk scale), for reports
 
     def __post_init__(self):
         if not self.days:
@@ -196,17 +198,23 @@ class TradeLogInput:
             fill = np.minimum(pnl, -mean_loss)
         else:
             fill = np.minimum(pnl, 0.0)
+        treatment = (f"{int(mae.isna().sum())} of {len(mae)} trades without MAE, filled by the {mae_unknown} rule; "
+                     + (f"P&L as gross, ${commission:.2f}/contract RT commission subtracted" if gross else "P&L as net")
+                     + f"; risk scale {risk_scale:g}")
         mae = mae.where(mae.notna(), fill)
         mae = np.minimum(np.minimum(mae, pnl), 0.0)
 
-        frame = pd.DataFrame({"when": when, "date": when.dt.normalize(), "pnl": pnl, "mae": mae})
+        date = when.dt.normalize()      # the trading day: an evening trade belongs to the next weekday
+        date = date.mask(when.dt.hour >= TRADING_DAY_START_HOUR, date + pd.offsets.BDay(1))
+        frame = pd.DataFrame({"when": when, "date": date, "pnl": pnl, "mae": mae})
         frame = frame.sort_values("when", kind="stable")
         by_date = {d: tuple(zip(g["pnl"].tolist(), g["mae"].tolist()))
                    for d, g in frame.groupby("date", sort=True)}
         calendar = pd.bdate_range(min(by_date), max(by_date))     # weekdays; holidays ignored
         all_dates = sorted(set(calendar) | set(by_date))
         days = tuple(by_date.get(d, ()) for d in all_dates)
-        return cls(days=days, block=block, contracts=contracts, source=source, micro=micro)
+        return cls(days=days, block=block, contracts=contracts, source=source, micro=micro,
+                   log_contracts=contracts, treatment=treatment)
 
     def with_contracts(self, contracts: int) -> "TradeLogInput":
         k = contracts / self.contracts
@@ -219,7 +227,10 @@ class TradeLogInput:
         how = "iid days" if self.block == 1 else f"blocks of {self.block} days"
         return (f"trade log {self.source}: {len(self.days)} sessions, {traded} with trades, "
                 f"{n_trades} trades, resampled as {how}, {self.contracts} "
-                f"{'micro' if self.micro else 'mini'}(s)")
+                f"{'micro' if self.micro else 'mini'}(s)"
+                + (f" (P&L resized from {self.log_contracts} in the log)"
+                   if self.log_contracts not in (None, self.contracts) else "")
+                + (f"; {self.treatment}" if self.treatment else ""))
 
     def draw_days(self, rng: np.random.Generator, n: int) -> list[Day]:
         size = len(self.days)

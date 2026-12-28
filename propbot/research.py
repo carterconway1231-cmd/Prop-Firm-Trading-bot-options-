@@ -256,21 +256,37 @@ def _overfit_line(mkt: str, rep: dict) -> str:
             f"MinTRL {n(rep.get('min_trl_days'))} days")
 
 
-def _access_log(split: str, proto: dict, params: dict, market: str) -> int:
+def _access_log(split: str, proto: dict, params: dict, market: str, years: list[int]) -> int:
+    """Write the look down and return how many earlier looks on this market read any of the same years."""
     path = LOOKS / "access_log.csv"
+    # rows from before the years column: the default window's years, or else the same split name
+    default = {"validation": D.RESEARCH_END.year - 1, "holdout": D.RESEARCH_END.year}
     prior = 0
     for log in (RESULTS / "access_log.csv", path):    # results/ held the log until 2026-12-24
-        if log.exists():
-            prior += sum(1 for line in log.read_text(encoding="utf-8").splitlines()[1:]
-                         if f",{split}," in line and f",{market}," in line)
+        if not log.exists():
+            continue
+        # one line at a time: the log is edited and merged by hand, and a cut quote must not swallow the next row
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            row = next(csv.reader([line]), [])
+            read = row[5].split() if len(row) == 6 else []
+            if read and all(len(y) == 4 and y.isdecimal() for y in read):
+                prior += row[3] == market and bool({int(y) for y in read} & set(years))
+                continue
+            # years missing or unreadable (an old or damaged row): the same split name counts, or its default year
+            cells = [c.strip(' "') for c in line.split(",")]
+            if market in cells:
+                prior += split in cells or default.get(cells[1]) in years
     LOOKS.mkdir(exist_ok=True)
     new = not path.exists()
+    cut = not new and not path.read_bytes().endswith(b"\n")
     with path.open("a", newline="") as f:
+        if cut:
+            f.write("\n")    # or the new row is glued to the last one
         w = csv.writer(f)
         if new:
-            w.writerow(["logged_at", "split", "protocol", "market", "params"])
+            w.writerow(["logged_at", "split", "protocol", "market", "params", "years"])
         w.writerow([datetime.now(timezone.utc).isoformat(timespec="seconds"), split, proto["_hash"], market,
-                    json.dumps(params, sort_keys=True)])
+                    json.dumps(params, sort_keys=True), " ".join(map(str, years))])
     return prior
 
 
@@ -298,7 +314,8 @@ def open_locked(proto: dict, split: str, market: str, params: dict | None = None
     if cands.get("end") != data_window(proto) or bool(cands.get("exam")) != lock_settings(proto)[1]:
         raise SystemExit(f"The grid ran on data window end={cands.get('end')} exam={cands.get('exam')}; this run "
                          f"is end={data_window(proto)}. Use the same --end/--exam or re-run the grid.")
-    return params, _access_log(split, proto, params, market)
+    years = sorted({int(y) for y in bars(proto, market, proto["data"]["timeframes"][0], split).index.year})
+    return params, _access_log(split, proto, params, market, years)
 
 
 def locked_run(proto: dict, split: str, market: str, params: dict | None = None

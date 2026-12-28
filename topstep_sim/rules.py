@@ -105,8 +105,10 @@ CAREER_MAX_MONTHS = 12
 # Carter's gate (Manager/Prop-firm gate 2026-12-07.md, rule 5): "more than 70% of paths pass the eval, and fewer
 # than 30% breach before the second payout". "Pass the eval" is read as passing on ONE attempt (no resets), as the
 # 12 Dec Topstep study measured it: with unlimited resets almost any positive edge passes eventually.
+TRADING_DAY_START_HOUR = 17    # 5 PM CT starts the next trading day (8284197-trading-combine-parameters.txt)
 GATE_MIN_PASS = 0.70
 GATE_MAX_FUNDED_BREACH = 0.30
+GATE_MIN_LOG_DAYS = 100    # a trade log with fewer traded days can FAIL the gate but never PASS it
 
 ASSUMPTIONS = (
     "XFA Scaling Plan (Topstep table image, fetched 2026-12-18): balance below $1,500 -> 2 minis; "
@@ -127,6 +129,8 @@ ASSUMPTIONS = (
     "5:00 PM CT rollover, so that day is the request day and the new window starts the next session.",
     "Intraday order: a trade's worst open P&L (MAE) happens before its close; if both the DLL and the "
     "MLL are reached, the nearer one is hit first and ties count as an MLL touch.",
+    "Trade-log times without a zone are read as Chicago time. A trade at or after 5:00 PM CT counts for the next "
+    "weekday's trading day; holidays are ignored.",
 )
 
 

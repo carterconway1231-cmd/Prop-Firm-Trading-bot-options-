@@ -92,7 +92,8 @@ firm's written rules and set `placeholder = false` (Step 8) to get PASS or FAIL.
 
 Simulation only (no broker, no orders). Rules: `docs/topstep-50k-spec.md`, built from Topstep's own help pages
 copied on 2026-12-18 into `docs/topstep-rules-2026-12-18/`. Every Topstep number is a parameter in
-`topstep_sim/rules.py`; every assumption is printed with each report.
+`topstep_sim/rules.py`; every assumption is printed with each report. A trade log is read as 1 contract per trade:
+say `--log-contracts N` if it was made with N; `--contracts` then resizes its P&L.
 
 ```bash
 pip install -r requirements.txt
@@ -117,7 +118,7 @@ Consistency payout path, 50% of balance up to the cap, 90/10, MLL to $0 after th
 Carter's gate (Prop-firm gate 2026-12-07, rule 5) is read as: P(pass on the FIRST attempt) > 70% and breach before the
 second payout < 30% per funded account. An account that is still open without a second payout when the horizon ends has
 shown neither: the report prints their share, and the gate says PASS only if the limit would hold even if all of them
-breached later, otherwise `n/a`. The `+/-` next to a share is the simulation error only; it does not show how little a
+breached later, otherwise `n/a`. A trade log with fewer than 100 traded days can FAIL but never PASS. The `+/-` next to a share is the simulation error only; it does not show how little a
 short trade log says about a strategy. Futures-backtest input (mode c) waits for a futures data source; feed propbot
 trade CSVs through `tradelog` meanwhile.
 

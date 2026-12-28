@@ -4,7 +4,7 @@ from __future__ import annotations
 import html
 
 
-from .rules import ASSUMPTIONS, GATE_MAX_FUNDED_BREACH, GATE_MIN_PASS, Config
+from .rules import ASSUMPTIONS, GATE_MAX_FUNDED_BREACH, GATE_MIN_LOG_DAYS, GATE_MIN_PASS, Config
 
 BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#191919", "#666666"
 
@@ -61,6 +61,11 @@ def gate_line(s: dict) -> str:
     if "gate_pass" not in s:
         return "Carter's gate: n/a (XFA stage not run)"
     breach, still_open = s["p_breach_before_second_payout"], s.get("p_open_before_second_payout")
+    short = s.get("short_log_days")
+    few = "" if short is None else (f"the trade log has {short} traded day{'s' * (short != 1)}; "
+                                    f"a PASS needs at least {GATE_MIN_LOG_DAYS}")
+    if s["gate_pass"] is None and few:
+        return f"Carter's gate: n/a ({few})"
     if s["gate_pass"] is None and breach is not None:
         return (f"Carter's gate: n/a ({pct(still_open)} of funded accounts were still open without a second payout when the "
                 f"horizon ended, so the breach rate lies between {pct(breach)} and {pct(breach + still_open)}; the limit is "
@@ -77,7 +82,8 @@ def gate_line(s: dict) -> str:
             f"funded breach before 2nd payout < {GATE_MAX_FUNDED_BREACH:.0%}: "
             f"{'not measured' if breach is None else pct_err(breach, err_breach)})"
             + (f"  Too close to call: {' and '.join(close)} is within the simulation error of the limit, use more --paths"
-               if close else ""))
+               if close else "")
+            + (f"  Note: {few}" if few else ""))
 
 
 def summary_rows(s: dict) -> list[tuple[str, list[tuple[str, str]]]]:
