@@ -203,3 +203,19 @@ def test_a_log_without_a_final_newline_keeps_both_rows(harness, capsys):
     lifecycle("holdout")
     assert "holdout on MES has been run 2 time(s) before" in capsys.readouterr().err
     assert len((harness / "looks" / "access_log.csv").read_text().splitlines()) == 4
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_a_log_saved_again_in_another_encoding_still_counts(harness, capsys, encoding):
+    log = harness / "looks" / "access_log.csv"
+    log.write_bytes((LOG_HEAD + ROW + ROW).encode(encoding))
+    lifecycle("holdout")
+    assert "holdout on MES has been run 2 time(s) before" in capsys.readouterr().err
+    lifecycle("holdout")                                # and the row the first run added counts as well
+    assert "holdout on MES has been run 3 time(s) before" in capsys.readouterr().err
+
+
+def test_a_row_with_only_the_market_left_does_not_stop_the_run(harness, capsys):
+    (harness / "looks" / "access_log.csv").write_text(LOG_HEAD + ROW + "MES\n")
+    lifecycle("holdout")
+    assert "holdout on MES has been run 1 time(s) before" in capsys.readouterr().err

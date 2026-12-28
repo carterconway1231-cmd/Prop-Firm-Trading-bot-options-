@@ -266,7 +266,8 @@ def _access_log(split: str, proto: dict, params: dict, market: str, years: list[
         if not log.exists():
             continue
         # one line at a time: the log is edited and merged by hand, and a cut quote must not swallow the next row
-        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+        # without its NULs a log saved as UTF-16 reads the same, because every row is plain ASCII
+        for line in log.read_bytes().replace(b"\0", b"").decode("utf-8", errors="replace").splitlines():
             row = next(csv.reader([line]), [])
             read = row[5].split() if len(row) == 6 else []
             if read and all(len(y) == 4 and y.isdecimal() for y in read):
@@ -275,7 +276,7 @@ def _access_log(split: str, proto: dict, params: dict, market: str, years: list[
             # years missing or unreadable (an old or damaged row): the same split name counts, or its default year
             cells = [c.strip(' "') for c in line.split(",")]
             if market in cells:
-                prior += split in cells or default.get(cells[1]) in years
+                prior += split in cells or default.get("".join(cells[1:2])) in years
     LOOKS.mkdir(exist_ok=True)
     new = not path.exists()
     cut = not new and not path.read_bytes().endswith(b"\n")
