@@ -22,7 +22,7 @@ from . import report
 from .engine import run_paths, simulate, summarize
 from .inputs import LockedDataError, ParametricInput, TradeLogInput
 from .optimize import LOSS_STOPS, PROFIT_STOPS, optimize, winrate_r_grid
-from .rules import COMMISSION_ES, COMMISSION_MES, Controls, make_config
+from .rules import COMMISSION_ES, COMMISSION_MES, GATE_MIN_LOG_DAYS, Controls, make_config
 
 
 def positive_int(text: str) -> int:
@@ -168,6 +168,9 @@ def cmd_optimize(a):
           "above are replaced by each row's)")
     print(f"{a.paths:,} paths per setting, seed {a.seed}; best net EV first\n")
     print(report.format_optimizer(rows, top=a.top))
+    traded = sum(1 for d in getattr(source, "days", ()) if d)
+    if a.mode == "tradelog" and traded < GATE_MIN_LOG_DAYS:
+        print(f"gate n/a instead of PASS: the trade log has {traded} traded days; a PASS needs at least {GATE_MIN_LOG_DAYS}")
     print("\nAssumptions (flagged in the spec):")
     print("\n".join(f"  - {x}" for x in report.ASSUMPTIONS))
     write_json(a.json, rows)
@@ -198,7 +201,7 @@ def cmd_page(a):
     config = config_from(a)
     t0 = time.perf_counter()
     records = run_paths(source, config, a.paths, a.seed)
-    s = summarize(records, config)
+    s = summarize(records, config, source)
     s["seed"] = a.seed
     opt_rows = None
     if not a.no_optimizer:

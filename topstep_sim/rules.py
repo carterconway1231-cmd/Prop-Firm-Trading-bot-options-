@@ -107,6 +107,7 @@ CAREER_MAX_MONTHS = 12
 # 12 Dec Topstep study measured it: with unlimited resets almost any positive edge passes eventually.
 GATE_MIN_PASS = 0.70
 GATE_MAX_FUNDED_BREACH = 0.30
+GATE_MIN_LOG_DAYS = 100    # a trade log with fewer traded days can FAIL the gate but never PASS it
 
 ASSUMPTIONS = (
     "XFA Scaling Plan (Topstep table image, fetched 2026-12-18): balance below $1,500 -> 2 minis; "

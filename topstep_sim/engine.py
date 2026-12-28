@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .inputs import DayStream, mini_equivalents
-from .rules import (ASSUMPTIONS, GATE_MAX_FUNDED_BREACH, GATE_MIN_PASS, CombineRules, Config,
+from .inputs import DayStream, TradeLogInput, mini_equivalents
+from .rules import (ASSUMPTIONS, GATE_MAX_FUNDED_BREACH, GATE_MIN_LOG_DAYS, GATE_MIN_PASS, CombineRules, Config,
                     Controls, Fees, XfaRules, max_contracts_for)
 
 INF = math.inf
@@ -391,7 +391,8 @@ def _median(values):
     return float(np.median(values)) if len(values) else None
 
 
-def summarize(records: list[dict], config: Config) -> dict:
+def summarize(records: list[dict], config: Config, source=None) -> dict:
+    """source: the day input the records came from; a short trade log holds back a gate PASS."""
     n = len(records)
     careers = [r["combine"] for r in records]
     passed = [c for c in careers if c["passed"]]
@@ -447,6 +448,12 @@ def summarize(records: list[dict], config: Config) -> dict:
             else:        # an open account counts neither way: PASS only if the limit holds even if all of them breach
                 s["gate_pass"] = True if breach + still_open < GATE_MAX_FUNDED_BREACH else None
         s["p_breach_before_second_payout_err"] = mc_error(s["p_breach_before_second_payout"], nf)
+        if isinstance(source, TradeLogInput):
+            traded = sum(1 for d in source.days if d)
+            if traded < GATE_MIN_LOG_DAYS:
+                s["short_log_days"] = traded
+                if s["gate_pass"]:
+                    s["gate_pass"] = None
     s["assumptions"] = list(ASSUMPTIONS)
     return s
 
@@ -455,6 +462,6 @@ def simulate(source, config: Config | None = None, n_paths: int = 20_000, seed: 
              max_attempts: int | None = None) -> dict:
     """Run `n_paths` careers and return the summary dict. Same seed -> identical summary."""
     config = config or Config()
-    summary = summarize(run_paths(source, config, n_paths, seed, max_attempts), config)
+    summary = summarize(run_paths(source, config, n_paths, seed, max_attempts), config, source)
     summary["seed"] = seed
     return summary
