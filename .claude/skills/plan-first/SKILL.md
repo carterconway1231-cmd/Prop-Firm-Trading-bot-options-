@@ -1,23 +1,23 @@
 ---
 name: plan-first
-description: Use plan mode before large or complicated work - multi-repo changes, new systems or tools, anything touching risk rules, money paths or many files, or work needing several agents. Enter plan mode, investigate, present a plan for approval, then build.
+description: "Big or risky job (several repos or many files, a new system, risk rules, money paths, several helpers): read first, write a short plan, get Carter's OK, then build."
 ---
 
-# Plan first for big tasks (Carter's rule)
-
-Carter wants plan mode used automatically for large or complicated tasks.
+# Plan first for big jobs (Carter's rule)
 
 ## When
-- Changes across more than one repo, or more than ~5 files, or a new module/tool/system.
-- Anything near risk rules, order paths, account handling, or live/paper promotion.
-- Work that needs workflows or several sub-agents, or that will take more than ~30 minutes.
-- Not for: a one-file fix, a question, a slide-by-slide tool build that follows an agreed pattern.
+- More than one repo, more than about 5 files, or a new tool or system.
+- Anything near risk rules, order paths, accounts, or moving a strategy from paper towards live.
+- Work that needs several helpers or more than about 30 minutes.
+- Not for a one-file fix, a question, or work that follows a plan Carter already approved.
 
 ## Steps
-1. Enter plan mode (EnterPlanMode). Read-only investigation only.
-2. Read the relevant CLAUDE.md, vault notes (Rules/, Decision log, latest Manager/Handoff) and code.
-3. Ask follow-ups only where truly unsure (Carter: "ask before changing anything unless highly confident").
-4. Write the plan: goal, files to change, steps in order, tests, what needs Carter's OK, risks.
-5. Exit plan mode with the plan (ExitPlanMode) and wait for approval.
-6. Build with the minimum tools, skills, connectors and MCP servers the task needs.
-7. If the chat gets long during the build, use the `handoff` skill instead of letting it compact.
+1. Enter plan mode. Only read until the plan is approved.
+2. Read the repo's `CLAUDE.md`, the newest handoff on the topic (`pickup` skill), `Rules/`, the end of `Decision log.md`, then the code.
+3. Check that nobody else is on it: open pull requests, other running chats, `Journal/Collab/Board.md`.
+4. Ask only what notes and code don't answer (`needs-carter` skill).
+5. Write the plan, one screen if possible: goal, what changes where, order, how each part is checked, what approving it also allows
+   (every push, setting, switch-off or publication by name), what you will not touch.
+6. Leave plan mode with the plan and wait for the OK. An OK covers what the plan names, nothing else.
+7. Build in the plan's order with the fewest tools. If a fact turns out different from the plan, stop at that point and tell Carter.
+8. Chat gets long: `handoff` skill, not compaction.
