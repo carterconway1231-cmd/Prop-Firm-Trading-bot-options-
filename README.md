@@ -92,7 +92,8 @@ firm's written rules and set `placeholder = false` (Step 8) to get PASS or FAIL.
 
 Simulation only (no broker, no orders). Rules: `docs/topstep-50k-spec.md`, built from Topstep's own help pages
 copied on 2026-12-18 into `docs/topstep-rules-2026-12-18/`. Every Topstep number is a parameter in
-`topstep_sim/rules.py`; every assumption is printed with each report.
+`topstep_sim/rules.py`; every assumption is printed with each report. A trade log is read as 1 contract per trade:
+say `--log-contracts N` if it was made with N; `--contracts` then resizes its P&L.
 
 ```bash
 pip install -r requirements.txt

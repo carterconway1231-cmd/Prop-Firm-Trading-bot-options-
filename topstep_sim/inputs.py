@@ -142,6 +142,7 @@ class TradeLogInput:
     contracts: int = 1             # lot size the log was traded at (for the XFA scaling plan)
     source: str = "trade log"
     micro: bool = False            # contracts are micros (10 = 1 mini for Topstep's limits)
+    log_contracts: int | None = None    # lot size in the file, before with_contracts
 
     def __post_init__(self):
         if not self.days:
@@ -206,7 +207,8 @@ class TradeLogInput:
         calendar = pd.bdate_range(min(by_date), max(by_date))     # weekdays; holidays ignored
         all_dates = sorted(set(calendar) | set(by_date))
         days = tuple(by_date.get(d, ()) for d in all_dates)
-        return cls(days=days, block=block, contracts=contracts, source=source, micro=micro)
+        return cls(days=days, block=block, contracts=contracts, source=source, micro=micro,
+                   log_contracts=contracts)
 
     def with_contracts(self, contracts: int) -> "TradeLogInput":
         k = contracts / self.contracts
@@ -219,7 +221,9 @@ class TradeLogInput:
         how = "iid days" if self.block == 1 else f"blocks of {self.block} days"
         return (f"trade log {self.source}: {len(self.days)} sessions, {traded} with trades, "
                 f"{n_trades} trades, resampled as {how}, {self.contracts} "
-                f"{'micro' if self.micro else 'mini'}(s)")
+                f"{'micro' if self.micro else 'mini'}(s)"
+                + (f" (P&L resized from {self.log_contracts} in the log)"
+                   if self.log_contracts not in (None, self.contracts) else ""))
 
     def draw_days(self, rng: np.random.Generator, n: int) -> list[Day]:
         size = len(self.days)

@@ -80,6 +80,8 @@ def add_tradelog_options(p):
     g.add_argument("--mae-unknown", choices=["conservative", "close"], default="conservative")
     g.add_argument("--gross", action="store_true", help="log P&L is gross: subtract commission")
     g.add_argument("--risk-scale", type=float, default=1.0, help="multiply log $ by this (e.g. R x $ risk)")
+    g.add_argument("--log-contracts", type=positive_int, default=1,
+                   help="contracts per trade the log was made with (default 1); --contracts resizes its P&L from this")
     g.add_argument("--exam", action="store_true",
                    help="read trades in the locked 2025-26 exam years. Carter's OK only.")
 
@@ -111,11 +113,12 @@ def tradelog_input(a, file):
         print("WARNING: --exam reads the locked 2025-26 exam years. Carter's OK only; every look uses up "
               "the untouched test.", file=sys.stderr)
     try:
-        return TradeLogInput.from_csv(file, block=a.block, mae_unknown=a.mae_unknown, gross=a.gross,
-                                      commission=commission(a), contracts=a.contracts or 1,
-                                      risk_scale=a.risk_scale, micro=a.micro, exam=a.exam)
+        source = TradeLogInput.from_csv(file, block=a.block, mae_unknown=a.mae_unknown, gross=a.gross,
+                                        commission=commission(a), contracts=a.log_contracts,
+                                        risk_scale=a.risk_scale, micro=a.micro, exam=a.exam)
     except LockedDataError as e:
         raise SystemExit(str(e)) from None
+    return source.with_contracts(a.contracts or a.log_contracts)
 
 
 def write_json(path, payload):
@@ -226,7 +229,7 @@ def build_parser():
     q.add_argument("file")
     add_tradelog_options(q)
     add_common(q)
-    q.set_defaults(func=cmd_tradelog)
+    q.set_defaults(func=cmd_tradelog, contracts=None)
 
     q = sub.add_parser("optimize", help="contracts x daily stops grid (report only)")
     osub = q.add_subparsers(dest="mode", required=True)
@@ -263,7 +266,7 @@ def build_parser():
     q.add_argument("--no-grid", action="store_true")
     q.add_argument("--win-rates", default="0.35,0.40,0.45,0.50,0.55,0.60")
     q.add_argument("--r-multiples", default="1,1.5,2,2.5,3,4")
-    q.set_defaults(func=cmd_page)
+    q.set_defaults(func=cmd_page, contracts=None)
     return p
 
 
