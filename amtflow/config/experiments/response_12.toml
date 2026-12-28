@@ -1,0 +1,6 @@
+# One change from the frozen baseline.
+[meta]
+parent = "baseline"
+name = "response_12"
+[confirm]
+response_ticks = 12

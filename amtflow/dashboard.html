@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AMT order flow research</title>
+<style>
+:root{color-scheme:light;--page:#f9f9f9;--card:#fff;--ink:#191919;--ink2:#666;--grid:#e7e7e7;--axis:#c2c2c2;--ring:rgba(11,11,11,.10);
+--s1:#257de0;--s2:#f47230;--good:#0aac23;--warn:#fbb315;--bad:#dc3c3d}
+@media (prefers-color-scheme:dark){:root:where(:not([data-theme="light"])){color-scheme:dark;--page:#0b0b0b;--card:#191919;--ink:#efefef;--ink2:#9c9c9c;
+--grid:#303030;--axis:#474747;--ring:rgba(255,255,255,.10);--s1:#338ced;--s2:#e76624}}
+:root[data-theme="dark"]{color-scheme:dark;--page:#0b0b0b;--card:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#303030;--axis:#474747;
+--ring:rgba(255,255,255,.10);--s1:#338ced;--s2:#e76624}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:820px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:22px;line-height:1.25;margin:0 0 4px;font-weight:650}
+h2{font-size:17px;line-height:1.35;margin:0 0 4px;font-weight:650}
+p{margin:0 0 10px}.sub{color:var(--ink2);font-size:14px}
+section{background:var(--card);box-shadow:0 0 0 1px var(--ring);border-radius:12px;padding:18px 16px;margin-top:14px}
+.hero{font-size:56px;line-height:1.05;font-weight:650;margin:2px 0 6px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px;margin-top:14px;border-top:1px solid var(--grid);padding-top:14px}
+.tiles b{display:block;font-size:23px;font-weight:650;line-height:1.2}.tiles span{color:var(--ink2);font-size:13px;display:block}
+.flag{display:flex;gap:10px;align-items:flex-start;font-weight:600}.flag i{font-style:normal;flex:none;width:22px;height:22px;border-radius:50%;
+background:var(--warn);color:#0b0b0b;display:grid;place-items:center;font-size:14px;font-weight:700;margin-top:1px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--ink2);margin:6px 0 10px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+svg{display:block;width:100%;overflow:visible}svg text{fill:var(--ink2);font-size:13px}svg text.k{fill:var(--ink)}
+svg text.over{paint-order:stroke;stroke:var(--card);stroke-width:6px;stroke-linejoin:round}svg .hit{fill:transparent;outline:none}
+svg g.m:hover .mark,svg g.m:focus-within .mark{opacity:.72}svg .hit:focus-visible{stroke:var(--ink);stroke-width:1.5}
+details{margin-top:10px;font-size:14px}summary{cursor:pointer;color:var(--ink2);padding:6px 0}
+.wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:7px 12px 7px 0;border-top:1px solid var(--grid);vertical-align:top}
+th{color:var(--ink2);font-weight:500;border-top:0;vertical-align:bottom}th.n{white-space:normal;min-width:74px}td:first-child{min-width:118px}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}td.n{white-space:nowrap}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}select{font:inherit;font-size:15px;color:var(--ink);background:var(--card);border:1px solid var(--axis);border-radius:8px;padding:7px 10px}
+#tip{position:fixed;z-index:9;pointer-events:none;background:var(--card);color:var(--ink);box-shadow:0 0 0 1px var(--ring),0 6px 20px rgba(0,0,0,.18);border-radius:8px;
+padding:8px 10px;font-size:13px;max-width:260px;opacity:0}#tip b{display:block;font-size:15px}#tip span{color:var(--ink2);display:block}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<div id="tip" role="status"></div>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent), app = document.getElementById("app"), tip = document.getElementById("tip");
+const NS = "http://www.w3.org/2000/svg", redraw = [];
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  for (const k of kids.flat()) if (k != null) e.append(k);
+  return e;
+}
+function sv(tag, attrs, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+}
+const card = (title, sub, ...kids) => { const s = el("section", {}, el("h2", {}, title), sub ? el("p", {class: "sub"}, sub) : null, ...kids); app.append(s); return s; };
+const num = (v, d = 2) => v == null ? "n/a" : (v < 0 ? "\u2212" : "") + Math.abs(v).toLocaleString("en-US", {minimumFractionDigits: d, maximumFractionDigits: d});
+const sign = (v, d = 2) => v == null ? "n/a" : (v > 0 ? "+" : "") + num(v, d);
+const pct = (v, d = 0) => v == null ? "n/a" : num(100 * v, d) + "%";
+const usd = v => v == null ? "n/a" : (v < 0 ? "\u2212$" : "$") + Math.abs(Math.round(v)).toLocaleString("en-US");
+function table(head, rows, right = []) {
+  const c = i => right.includes(i) ? {class: "n"} : {};
+  return el("div", {class: "wrap"}, el("table", {}, el("thead", {}, el("tr", {}, head.map((h, i) => el("th", c(i), h)))),
+    el("tbody", {}, rows.map(r => el("tr", {}, r.map((x, i) => el("td", c(i), String(x))))))));
+}
+const tableView = (t, title = "Show as a table") => el("details", {}, el("summary", {}, title), t);
+function hover(hit, title, value) {
+  const show = (x, y) => {
+    tip.replaceChildren(el("b", {}, value), el("span", {}, title));
+    tip.style.opacity = 1;
+    const r = tip.getBoundingClientRect();
+    tip.style.left = Math.max(8, Math.min(x + 12, innerWidth - r.width - 8)) + "px";
+    tip.style.top = Math.max(8, y - r.height - 12) + "px";
+  };
+  hit.setAttribute("tabindex", 0); hit.setAttribute("role", "img"); hit.setAttribute("aria-label", title + ": " + value);
+  hit.addEventListener("pointermove", e => show(e.clientX, e.clientY));
+  hit.addEventListener("pointerdown", e => show(e.clientX, e.clientY));
+  hit.addEventListener("focus", () => { const r = hit.getBoundingClientRect(); show(r.left + r.width / 2, r.top); });
+  for (const n of ["pointerleave", "blur"]) hit.addEventListener(n, () => { tip.style.opacity = 0; });
+}
+function chart(parent, draw) {                       // re-drawn on resize, so text keeps its size on any screen
+  const box = el("div", {}); parent.append(box);
+  const go = () => { const w = box.clientWidth; if (w) box.replaceChildren(draw(w)); };
+  redraw.push(go); go();
+}
+function bars(w, rows, series) {                     // grouped horizontal bars, 0 to 100%
+  const th = 14, gap = 2, head = 24, pad = 16, right = 52, H = rows.length * (head + series.length * (th + gap) + pad);
+  const s = sv("svg", {height: H, viewBox: `0 0 ${w} ${H}`}), W = w - right;
+  rows.forEach((r, i) => {
+    let y = i * (head + series.length * (th + gap) + pad);
+    s.append(sv("text", {x: 0, y: y + 15, class: "k"}, r.name));
+    y += head;
+    series.forEach((q, j) => {
+      const v = r.values[j], L = Math.max(v > 0 ? 2 : 0, v * W), k = Math.min(4, L / 2), top = y + j * (th + gap), g = sv("g", {class: "m"});
+      if (L) g.append(sv("path", {class: "mark", style: `fill:var(--s${j + 1})`, d: `M0 ${top}H${L - k}Q${L} ${top} ${L} ${top + k}V${top + th - k}Q${L} ${top + th} ${L - k} ${top + th}H0Z`}));
+      g.append(sv("text", {x: L + 6, y: top + 11.5}, v > 0 && v < .01 ? "<1%" : pct(v)));
+      const hit = sv("rect", {class: "hit", x: 0, y: top - 5, width: w, height: th + 10});
+      hover(hit, `${r.name}, ${q}`, r.tips[j]); g.append(hit); s.append(g);
+    });
+    s.append(sv("line", {x1: 0, x2: 0, y1: y - 3, y2: y + series.length * (th + gap) + 1, style: "stroke:var(--axis)"}));
+  });
+  return s;
+}
+function forest(w, rows, unit, zero) {               // dot = mean, line = 95% interval
+  const h = 48, top = 6, foot = 40, H = top + rows.length * h + foot, m = 10, s = sv("svg", {height: H, viewBox: `0 0 ${w} ${H}`});
+  let lo = Math.min(0, ...rows.map(r => r.lo)), hi = Math.max(0, ...rows.map(r => r.hi));
+  const step = [.05, .1, .2, .25, .5, 1, 2, 5, 10, 20, 50].find(x => (hi - lo) / x <= Math.max(3, w / 110)) || 10 ** Math.ceil(Math.log10((hi - lo) / 3));
+  lo = Math.floor(lo / step - 1e-9) * step; hi = Math.ceil(hi / step + 1e-9) * step;
+  const x = v => m + (v - lo) / (hi - lo) * (w - 2 * m), base = top + rows.length * h, dec = step < .1 || step === .25 ? 2 : step < 1 ? 1 : 0;
+  for (let v = lo; v <= hi + 1e-9; v += step) {
+    s.append(sv("line", {x1: x(v), x2: x(v), y1: top, y2: base, style: "stroke:var(--grid)"}));
+    s.append(sv("text", {x: x(v), y: base + 16, "text-anchor": "middle"}, Math.abs(v) < 1e-9 ? "0" : sign(v, dec)));
+  }
+  s.append(sv("line", {x1: x(0), x2: x(0), y1: top, y2: base, style: "stroke:var(--ink2);stroke-width:1.5;stroke-dasharray:6 4"}));
+  const z = Math.min(Math.max(x(0), 60), w - 60);
+  s.append(sv("text", {x: z, y: base + 34, "text-anchor": "middle"}, zero));
+  rows.forEach((r, i) => {
+    const y = top + i * h, g = sv("g", {class: "m"});
+    g.append(sv("text", {x: 0, y: y + 14, class: "k over"}, r.name));
+    g.append(sv("text", {x: w, y: y + 14, "text-anchor": "end", class: "over"}, sign(r.mean) + " " + unit));
+    g.append(sv("line", {class: "mark", x1: x(r.lo), x2: x(r.hi), y1: y + 31, y2: y + 31, style: "stroke:var(--s1);stroke-width:2;stroke-linecap:round"}));
+    g.append(sv("circle", {class: "mark", cx: x(r.mean), cy: y + 31, r: 5, style: "fill:var(--s1);stroke:var(--card);stroke-width:2"}));
+    const hit = sv("rect", {class: "hit", x: 0, y: y, width: w, height: h - 2});
+    hover(hit, r.name + " \u00b7 " + r.note, `${sign(r.mean)} ${unit} (${sign(r.lo)} to ${sign(r.hi)})`); g.append(hit); s.append(g);
+  });
+  return s;
+}
+const FILTER = {price: "Price control", reward: "Reward", absorption: "Absorption", trapped: "Trapped", exhaustion: "Exhaustion", absorption_trapped: "Absorption + trapped",
+  large_trade: "Large trade (40 lots)", reward_delta: "Net selling after the high (research)", time_exhaustion: "Exhaustion over time (research)"};
+const SETUP = {A: "Edge rejection", B: "Failed extension", C: "Continuation"}, PART = {development: "Development", validation: "Validation", final: "Final"};
+const SHORT = {reward_delta: "Net selling*", time_exhaustion: "Timed exhaustion*", large_trade: "Large trade"};
+const combo = k => { const [a, b] = k.split("/"); return `${SETUP[a]} \u00b7 ${SHORT[b] || FILTER[b] || b}`; };
+const R = D.report, opened = R && R.splits.final.results, passed = opened ? Object.values(opened).filter(x => x.verdict === "PASS").length : 0;
+
+app.append(el("h1", {}, "AMT order flow research"), el("p", {class: "sub"}, `Built ${D.built}. Simulation only: order sending is switched off and no live feed is connected.`));
+if ([R, D.experiments].some(x => x && x.synthetic)) app.append(el("section", {}, el("p", {class: "flag", style: "margin:0"}, el("i", {}, "!"), "Made-up data. This page only shows that the software works. Nothing here is evidence.")));
+{
+  const s = el("section", {}, el("span", {class: "sub"}, "Strategies with proof of an edge"), el("div", {class: "hero"}, `${passed} of 21`),
+    el("p", {}, opened ? "Judged on the final 20% of days with rules fixed beforehand." : R ? "The final 20% of days is still sealed." :
+      "None has been tested for profit yet. That needs years of tick data, which is not here."));
+  const t = el("div", {class: "tiles"}), add = (a, b) => t.append(el("div", {}, el("b", {}, a), el("span", {}, b)));
+  if (D.proxy) add(sign(D.proxy.final.trades.mean_r) + "R", "average trade after costs, bar stand-in test, 2023 to 2024");
+  if (D.selectivity) { const v = Object.values(D.selectivity), p = v.reduce((a, x) => a + x.passed, 0); add(`${(p - v.reduce((a, x) => a + x.hits.reward, 0)).toLocaleString("en-US")} of ${p.toLocaleString("en-US")}`, "random price-confirmed moments the Reward filter would have removed"); }
+  if (R) add(String(R.days), "days traded in this backtest"); else add("0", "days that can score the real strategy so far");
+  add(D.next, "next day the rules would allow a trade");
+  s.append(t); app.append(s);
+}
+if (D.selectivity) {
+  const n = Object.keys(D.selectivity), names = n.map(k => k.replace(".npz", "").replace("_", ", ")), v = n.map(k => D.selectivity[k]);
+  const keys = Object.keys(v[0].hits).filter(k => k !== "price");
+  const s = card("How much does each filter really filter?", "Share of price-confirmed moments that also pass the filter. 100% means the filter changes nothing. Measured on one real day per market without looking at what price did next.");
+  s.append(el("div", {class: "legend"}, names.map((x, i) => el("span", {}, el("i", {style: `background:var(--s${i + 1})`}), x))));
+  chart(s, w => bars(w, keys.map(k => ({name: FILTER[k] || k, values: v.map(x => x.hits[k] / x.passed), tips: v.map(x => `${x.hits[k].toLocaleString("en-US")} of ${x.passed.toLocaleString("en-US")}`)})), names));
+  s.append(tableView(table(["Filter", ...names], keys.map(k => [FILTER[k] || k, ...v.map(x => `${x.hits[k].toLocaleString("en-US")} / ${x.passed.toLocaleString("en-US")}`)]), names.map((_, i) => i + 1))));
+}
+if (D.proxy) {
+  const P = D.proxy, parts = Object.keys(PART);
+  let s = card("Bar stand-in test: trades after costs", "Failed extension at yesterday's high and low on NQ one-minute bars, 2015 to 2024. Bars cannot give a volume profile, so this is a stand-in, not your strategy. Development is 2015 to 2020, Validation 2021 to 2022, Final 2023 to 2024. Dot = average trade, line = 95% range.");
+  chart(s, w => forest(w, parts.map(p => ({name: `${PART[p]}, ${P[p].trades.n} trades`, note: P[p].days, mean: P[p].trades.mean_r, lo: P[p].trades.lo, hi: P[p].trades.hi})), "R", "0 = break even"));
+  s.append(tableView(table(["Period", "Trades", "Win rate", "Average", "95% range", "Profit factor", "Net"], parts.map(p => { const t = P[p].trades;
+    return [PART[p], t.n, pct(t.win_rate, 1), sign(t.mean_r) + "R", `${sign(t.lo)} to ${sign(t.hi)}`, num(t.profit_factor), usd(t.net)]; }), [1, 2, 3, 4, 5, 6])));
+  s = card("Bar stand-in test: direction", "Average move in the next 60 seconds minus the same number at random levels, final period. If the level mattered, the whole line would sit right of zero.");
+  chart(s, w => forest(w, ["B", "A", "C"].map(k => ({name: `${SETUP[k]}, ${P.final[k].signals} signals`, note: P.final.days, mean: P.final[k].difference, lo: P.final[k].lo, hi: P.final[k].hi})), "ticks", "0 = same as random levels"));
+  s.append(tableView(table(["Setup", "Period", "Signals", "Difference", "95% range", "p"], ["B", "A", "C"].flatMap(k => parts.map(p => { const t = P[p][k];
+    return [SETUP[k], PART[p], t.signals, sign(t.difference) + " ticks", `${sign(t.lo)} to ${sign(t.hi)}`, num(t.p)]; })), [2, 3, 4, 5])));
+}
+if (D.proxy_prop) {
+  const q = D.proxy_prop, s = card("The stand-in in a Topstep 50K account", `${q.n_paths.toLocaleString("en-US")} simulated careers with one NQ contract, using the final-period stand-in trades.`);
+  s.append(table(["Question", "Result", "Your gate"], [["Passes the Combine on the first try", pct(q.p_first_attempt_pass, 1), "above 70%"],
+    ["Loses the first Combine", pct(q.p_first_attempt_bust, 1), ""], ["Funded account breached before payout 2", pct(q.p_breach_before_second_payout, 1), "below 30%"],
+    ["Money in minus money out, per career", usd(q.net_ev), ""]], [1, 2]));
+}
+if (R) {
+  const parts = Object.keys(PART).filter(p => R.splits[p].results), pick = el("select", {"aria-label": "Period"}, parts.map(p => el("option", {value: p}, PART[p] + " days")));
+  app.append(el("div", {class: "row"}, pick));
+  if (R.first_question) {
+    const q = R.first_question, e = q.expectancy_r || {}, s = card("The first question: does the failed extension make money?",
+      "Price rule only, asked once on the development and validation days. The rules were never tuned on any day, so these days are a fair test.");
+    const R_ = v => v == null ? "n/a" : sign(v) + "R";
+    s.append(el("p", {style: "font-size:20px;font-weight:650;line-height:1.3;margin:6px 0 0"}, q.verdict), el("div", {class: "tiles"}, [[R_(e.mean), "average trade after costs"],
+      [e.lo == null ? "n/a" : `${R_(e.lo)} to ${R_(e.hi)}`, "95% range"], [String(q.trades), "trades"], [R_(q.detectable_r), "smallest edge this can prove"]]
+      .map(([a, b]) => el("div", {}, el("b", {}, a), el("span", {}, b)))));
+  }
+  const s = card(`Backtest: ${R.instrument}, ${R.config.name}`, "Ranked by the low end of the 95% range, the most cautious reading, not by win rate or total profit. * = research extra, outside the 21."), body = el("div", {});
+  s.append(body);
+  const show = () => {
+    const X = R.splits[pick.value], has = v => v.expectancy_r && v.expectancy_r.lo != null, rest = Object.entries(X.results).filter(([, v]) => !has(v));
+    const all = Object.entries(X.results).filter(([, v]) => has(v)).sort((a, b) => b[1].expectancy_r.lo - a[1].expectancy_r.lo);
+    body.replaceChildren(); redraw.length = fixed;
+    if (all.length) chart(body, w => forest(w, all.map(([k, v]) => ({name: combo(k), note: `${v.trades} trades`, mean: v.expectancy_r.mean, lo: v.expectancy_r.lo, hi: v.expectancy_r.hi})), "R", "0 = break even"));
+    body.append(tableView(table(["Strategy", "Chances", "Trades", "Win rate", "Average", "Smallest edge it can prove", "Profit factor", "Net", "Max drawdown", "Losing streak", "Months up", "Verdict"], all.map(([k, v]) =>
+      [combo(k), v.opportunities, v.trades, pct(v.win_rate), sign(v.expectancy_r.mean) + "R", sign(v.detectable_r) + "R", num(v.profit_factor), usd(v.net), usd(v.max_drawdown), v.max_consecutive_losses, v.months_positive, v.verdict || "not judged here"]), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])));
+    if (rest.length) body.append(el("p", {class: "sub", style: "margin-top:12px"}, `Not enough trades for a range: ${rest.map(([k, v]) => `${combo(k)} (${v.trades})`).join(", ")}.`));
+    const lost = Object.entries(X.skipped).flatMap(([k, why]) => Object.entries(why).map(([w, n]) => [combo(k), w, n]));
+    if (lost.length) body.append(tableView(table(["Strategy", "Why a signal was not traded", "Times"], lost, [2]), "Signals without a trade"));
+    const q = X.reward_vs_price;
+    body.append(el("p", {class: "sub", style: "margin-top:12px"}, `Reward against Price (failed extension): kept ${q.kept}, removed ${q.rejected}. ${q.note[0].toUpperCase() + q.note.slice(1)}.`));
+    body.append(tableView(table(["Filter", "Kept", "Average", "Removed", "Average", "Reading"], Object.entries({reward: q, ...X.filters_vs_price}).map(([k, v]) =>
+      [FILTER[k] || k, v.kept, r2(v.kept_mean_r), v.rejected, r2(v.rejected_mean_r), v.note]), [1, 2, 3, 4]), "What every filter keeps and removes (description only)"));
+    full();
+  };
+  const r2 = v => v == null ? "n/a" : sign(v) + "R", GROUP = {hour: "Hour, New York", weekday: "Weekday", month: "Month", exit: "Way out", open: "Opening price", prior_shape: "Profile shape, day before",
+    volatility: "Range, day before", value_migration: "Value area moved", market: "Last 50 sessions", liquidity: "Volume, day before", news: "News day"};
+  const which = el("select", {"aria-label": "Strategy"}, Object.keys(R.breakdown || {}).sort((a, b) => (b === "B/price") - (a === "B/price")).map(k => el("option", {value: k}, combo(k)))), one = el("div", {});
+  const full = () => {                                 // every number of one strategy, in a list that fits a phone
+    const k = which.value, v = R.splits[pick.value].results[k], e = v && v.expectancy_r, tick = x => x == null ? "n/a" : num(x, 1) + " ticks";
+    if (!k) return;
+    one.replaceChildren(!e ? el("p", {class: "sub"}, "No trade in this period.") : table(["", PART[pick.value]], [["Chances", v.opportunities], ["Trades", v.trades], ["Days with a trade", `${v.trade_days} of ${v.days}`],
+      ["Average trade", r2(e.mean)], ["95% range", e.lo == null ? "n/a" : `${r2(e.lo)} to ${r2(e.hi)}`], ["Win rate", pct(v.win_rate)], ["Average trade in dollars", usd(v.per_trade)], ["Per chance", usd(v.per_opportunity)],
+      ["Average winner", usd(v.avg_win)], ["Average loser", usd(v.avg_loss)], ["Winner divided by loser", num(v.payoff)], ["Profit factor", num(v.profit_factor)], ["Net", usd(v.net)],
+      ["Net if each trade cost 2 ticks more", usd(v.net_cost_stress)], ["Best 3 days, share of profit", pct(v.best3_share)], ["Max drawdown, trade by trade", usd(v.max_drawdown)], ["Max drawdown, day by day", usd(v.max_drawdown_daily)],
+      ["Longest losing streak", v.max_consecutive_losses], ["Planned risk", tick(v.avg_risk_ticks)], ["Worst point of an average trade", tick(v.mae_ticks)], ["Best point of an average trade", tick(v.mfe_ticks)],
+      ["Sharpe (60 days or more)", num(v.sharpe)], ["Sortino (60 days or more)", num(v.sortino)], ["Months up", v.months_positive]], [1]),
+      tableView(table(["", "", "Trades", "Average"], Object.entries(R.breakdown[k]).flatMap(([g, x]) => Object.entries(x).map(([n, y], i) => [i ? "" : GROUP[g] || g, n, y.trades, r2(y.mean_r)])), [2, 3]),
+        "By time and market (all open days, description only)"));
+  };
+  const fixed = redraw.length; pick.addEventListener("change", show); which.addEventListener("change", full); show();
+  if (which.value) card("One strategy in full", null, which, one);
+  if (R.walk_forward && R.walk_forward.folds.length) {
+    const f = R.walk_forward, t = f.test_r || {};
+    card("Walk-forward", "Take the best strategy of 120 days, trade it on the next 40, move on. Information only, it decides nothing.").append(
+      el("p", {}, `${f.trades} trades on unseen days: ${r2(t.mean)} on average` + (t.lo == null ? "." : `, 95% range ${r2(t.lo)} to ${r2(t.hi)}.`)),
+      tableView(table(["Traded on", "Strategy", "Before", "Trades", "After"], f.folds.map(x => [x.test, x.pick ? combo(x.pick) : "none", r2(x.train_r), x.test_trades, r2(x.test_r)]), [2, 3, 4])));
+  }
+  if (R.prop) card("Backtest trades in a Topstep 50K account", "One contract per trade, 5-day blocks resampled. Violations count the real order of trades.").append(table(["Strategy", "Gate", "First try passes", "First try fails", "Drawdown violations"],
+    Object.entries(R.prop).sort((a, b) => b[1].p_pass_first_attempt - a[1].p_pass_first_attempt).map(([k, v]) => [combo(k), v.gate, pct(v.p_pass_first_attempt), pct(v.p_bust_first_attempt), v.drawdown_violations]), [2, 3, 4]));
+}
+if (D.forward) {
+  const f = D.forward, m = f.move_ticks || {}, q = f.reward_vs_price, t = v => v == null ? "n/a" : sign(v, 1);
+  const s = card("Forward test on live data", "Price move in the 60 seconds after a failed extension. Judged once, at a sample size fixed before the first live day. A move is not profit.");
+  s.append(el("p", {style: "font-size:20px;font-weight:650;line-height:1.3;margin:6px 0 0"}, f.verdict), el("div", {class: "tiles"}, [[`${f.signals} of ${f.rule.min_signals}`, "signals"], [`${f.days} of ${f.rule.min_days}`, "days"],
+    [t(m.mean), "ticks on average"], [m.lo == null ? "n/a" : `${t(m.lo)} to ${t(m.hi)}`, "95% range, ticks"]].map(([a, b]) => el("div", {}, el("b", {}, a), el("span", {}, b)))));
+  if (q) s.append(el("p", {class: "sub", style: "margin-top:12px"}, `Reward against Price: kept ${q.kept}, removed ${q.rejected}. ${q.note[0].toUpperCase() + q.note.slice(1)}.`));
+}
+if (D.experiments) {
+  const E = D.experiments, one = k => E.configs[k]["B/price"], s = card("One change at a time", `Failed extension with the Price rule on ${E.days} development days. Every line changes one setting of the frozen baseline.`);
+  const k = Object.keys(E.configs).filter(c => one(c) && one(c).lo != null);
+  if (k.length) chart(s, w => forest(w, k.map(c => ({name: c.replaceAll("_", " "), note: `${one(c).trades} trades`, mean: one(c).mean, lo: one(c).lo, hi: one(c).hi})), "R", "0 = break even"));
+  s.append(tableView(table(["Setting", "Trades", "Average", "Net"], Object.keys(E.configs).map(c => one(c) ? [c, one(c).trades, sign(one(c).mean) + "R", usd(one(c).net)] : [c, 0, "n/a", "n/a"]), [1, 2, 3])));
+  const none = Object.entries(E.no_result || {});
+  if (none.length) s.append(el("p", {class: "sub"}, "No result: " + none.map(([c, why]) => `${c.replaceAll("_", " ")} (${why})`).join("; ") + "."));
+}
+card("What each test needs", null, table(["Data", "Have", "Allows"], [
+  ["NQ and ES tick files with bid and ask", "1 day each (2026)", "Software checks only. Those years are your locked exam, and the day before is missing, so no strategy result."],
+  ["NQ one-minute bars", "2015 to 2024", "The stand-in test above. Never a volume profile, delta or footprint."],
+  ["NQ tick history, 2021 to 2024", "missing", `The real backtest of all 21 strategies, then the ${D.changes} single changes.`],
+  ["Live TopstepX feed on your own device", "missing", "The forward test of Reward against Price."]]));
+let last = innerWidth;
+addEventListener("resize", () => { if (innerWidth !== last) { last = innerWidth; redraw.forEach(f => f()); } });
+</script>
+</body>
+</html>

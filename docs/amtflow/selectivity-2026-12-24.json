@@ -1,0 +1,56 @@
+{
+ "NQU6_2026-08-24.npz": {
+  "windows": 2340,
+  "price_rule_passes": 0.8675213675213675,
+  "pass_rate_given_price": {
+   "price": 1.0,
+   "reward": 1.0,
+   "absorption": 0.10344827586206896,
+   "trapped": 0.729064039408867,
+   "exhaustion": 0.1748768472906404,
+   "absorption_trapped": 0.08472906403940887,
+   "large_trade": 0.0004926108374384236,
+   "reward_delta": 0.7748768472906404,
+   "time_exhaustion": 0.025123152709359605
+  },
+  "passed": 2030,
+  "hits": {
+   "price": 2030,
+   "reward": 2030,
+   "absorption": 210,
+   "trapped": 1480,
+   "exhaustion": 355,
+   "absorption_trapped": 172,
+   "large_trade": 1,
+   "reward_delta": 1573,
+   "time_exhaustion": 51
+  }
+ },
+ "ESZ6_2026-11-09.npz": {
+  "windows": 2340,
+  "price_rule_passes": 0.5632478632478632,
+  "pass_rate_given_price": {
+   "price": 1.0,
+   "reward": 1.0,
+   "absorption": 0.9332321699544764,
+   "trapped": 0.7116843702579666,
+   "exhaustion": 0.5644916540212443,
+   "absorption_trapped": 0.665402124430956,
+   "large_trade": 0.06525037936267071,
+   "reward_delta": 0.8133535660091047,
+   "time_exhaustion": 0.03414264036418816
+  },
+  "passed": 1318,
+  "hits": {
+   "price": 1318,
+   "reward": 1318,
+   "absorption": 1230,
+   "trapped": 938,
+   "exhaustion": 744,
+   "absorption_trapped": 877,
+   "large_trade": 86,
+   "reward_delta": 1072,
+   "time_exhaustion": 45
+  }
+ }
+}

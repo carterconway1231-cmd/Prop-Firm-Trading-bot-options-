@@ -1,0 +1,26 @@
+# tick_value and round-turn fees per contract. Fees: Topstep help page 8284213 (copied 2026-12-18).
+# calibrated = true only where the 10/40-contract thresholds were specified (NQ, still experimental).
+[NQ]
+tick = 0.25
+tick_value = 5.00
+fee_rt = 3.78
+calibrated = true
+micro_of = ""
+[ES]
+tick = 0.25
+tick_value = 12.50
+fee_rt = 3.78
+calibrated = false
+micro_of = ""
+[MNQ]
+tick = 0.25
+tick_value = 0.50
+fee_rt = 1.22
+calibrated = false
+micro_of = "NQ"
+[MES]
+tick = 0.25
+tick_value = 1.25
+fee_rt = 1.22
+calibrated = false
+micro_of = "ES"

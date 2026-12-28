@@ -1,0 +1,91 @@
+{
+ "trades": 1468,
+ "planned_risk_ticks": [
+  10.0,
+  16.0,
+  31.0
+ ],
+ "cost_in_r": {
+  "median": 0.25,
+  "mean": 0.294
+ },
+ "mean_r_before_costs": [
+  -0.026,
+  -0.094,
+  0.042
+ ],
+ "days_to_2024": {
+  "development": 590,
+  "validation": 193,
+  "final": 192
+ },
+ "trades_needed": {
+  "development": 300,
+  "final": 100
+ },
+ "history": {
+  "price": {
+   "kept": 1.0,
+   "trades_per_day": 0.7054,
+   "development_trades": 416,
+   "validation_trades": 136,
+   "final_trades": 135
+  },
+  "reward": {
+   "kept": 1.0,
+   "trades_per_day": 0.7054,
+   "development_trades": 416,
+   "validation_trades": 136,
+   "final_trades": 135
+  },
+  "absorption": {
+   "kept": 0.1034,
+   "trades_per_day": 0.0962,
+   "development_trades": 57,
+   "validation_trades": 19,
+   "final_trades": 18
+  },
+  "trapped": {
+   "kept": 0.7291,
+   "trades_per_day": 0.5643,
+   "development_trades": 333,
+   "validation_trades": 109,
+   "final_trades": 108
+  },
+  "exhaustion": {
+   "kept": 0.1749,
+   "trades_per_day": 0.1616,
+   "development_trades": 95,
+   "validation_trades": 31,
+   "final_trades": 31
+  },
+  "absorption_trapped": {
+   "kept": 0.0847,
+   "trades_per_day": 0.0789,
+   "development_trades": 47,
+   "validation_trades": 15,
+   "final_trades": 15
+  },
+  "large_trade": {
+   "kept": 0.0005,
+   "trades_per_day": 0.0005,
+   "development_trades": 0,
+   "validation_trades": 0,
+   "final_trades": 0
+  },
+  "reward_delta": {
+   "kept": 0.7749,
+   "trades_per_day": 0.59,
+   "development_trades": 348,
+   "validation_trades": 114,
+   "final_trades": 113
+  },
+  "time_exhaustion": {
+   "kept": 0.0251,
+   "trades_per_day": 0.024,
+   "development_trades": 14,
+   "validation_trades": 5,
+   "final_trades": 5
+  }
+ }
+}
